@@ -76,7 +76,7 @@ func runController() error {
 		}
 	)
 	flag.StringVar(&synconf.PodNamespace, "synthesizer-pod-namespace", os.Getenv("POD_NAMESPACE"), "Namespace to create synthesizer pods in. Defaults to POD_NAMESPACE.")
-	flag.StringVar(&synconf.ExecutorImage, "executor-image", os.Getenv("EXECUTOR_IMAGE"), "Reference to the image that will be used to execute synthesizers. Defaults to EXECUTOR_IMAGE.")
+	flag.StringVar(&synconf.ExecutorImage, "executor-image", os.Getenv("EXECUTOR_IMAGE"), "Reference to the image that will be used to execute synthesizers. The image's ENTRYPOINT must be a statically linked eno-controller binary. Defaults to EXECUTOR_IMAGE.")
 	flag.StringVar(&synconf.PodServiceAccount, "synthesizer-pod-service-account", "", "Service account name to be assigned to synthesizer Pods.")
 	flag.StringVar(&synthesizerPodLabels, "synthesizer-pod-labels", "", "Default labels to apply to synthesizer pods (comma-separated key=value pairs)")
 	flag.StringVar(&synthesizerPodAnnotations, "synthesizer-pod-annotations", "", "Default annotations to apply to synthesizer pods (comma-separated key=value pairs)")
@@ -196,7 +196,10 @@ func runController() error {
 }
 
 func installExecutor() {
-	self := os.Args[0]
+	self, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
 	file, err := os.Open(self)
 	if err != nil {
 		panic(err)

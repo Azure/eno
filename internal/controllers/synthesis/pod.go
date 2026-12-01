@@ -90,9 +90,11 @@ func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev
 			},
 		},
 		InitContainers: []corev1.Container{{
-			Name:    "synth-installer",
-			Image:   cfg.ExecutorImage,
-			Command: []string{"/eno-controller", "install-executor"},
+			Name:  "synth-installer",
+			Image: cfg.ExecutorImage,
+			// No Command, so the image ENTRYPOINT runs and the binary's path inside the executor image doesn't matter.
+			// The binary must be statically linked because it's copied into synthesizer images we don't control.
+			Args: []string{"install-executor"},
 			VolumeMounts: []corev1.VolumeMount{{
 				Name:      "sharedfs",
 				MountPath: "/eno",
