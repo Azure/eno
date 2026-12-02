@@ -2,6 +2,7 @@ package synthesis
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/imdario/mergo"
 	corev1 "k8s.io/api/core/v1"
@@ -16,9 +17,22 @@ const (
 	compositionNameLabelKey      = "eno.azure.io/composition-name"
 	compositionNamespaceLabelKey = "eno.azure.io/composition-namespace"
 	synthesizerNameLabelKey      = "eno.azure.io/synthesizer-name"
+	executorVariantLabelKey      = "eno.azure.io/executor-variant"
+
+	// Synthesizers whose image ships glibc and a FIPS-capable OpenSSL set this to "true" to run the FIPS executor; all others run the static executor.
+	synthesizerEnableFIPSAnnotation = "eno.azure.io/synthesizer-enable-fips"
 )
 
+func executorVariant(fips bool) string {
+	if fips {
+		return "fips"
+	}
+	return "static"
+}
+
 func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev1.Pod {
+	fips := syn.Annotations[synthesizerEnableFIPSAnnotation] == "true"
+
 	pod := &corev1.Pod{}
 	pod.GenerateName = "synthesis-"
 	pod.Namespace = cfg.PodNamespace
@@ -27,6 +41,7 @@ func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev
 		compositionNamespaceLabelKey: comp.Namespace,
 		manager.SynthesisIDLabelKey:  comp.Status.InFlightSynthesis.UUID,
 		synthesizerNameLabelKey:      comp.Spec.Synthesizer.Name,
+		executorVariantLabelKey:      executorVariant(fips),
 		manager.ManagerLabelKey:      manager.ManagerLabelValue,
 	}
 	// Apply controller flag overrides first.
@@ -93,8 +108,8 @@ func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev
 			Name:  "synth-installer",
 			Image: cfg.ExecutorImage,
 			// No Command, so the image ENTRYPOINT runs and the binary's path inside the executor image doesn't matter.
-			// The binary must be statically linked because it's copied into synthesizer images we don't control.
-			Args: []string{"install-executor"},
+			// --fips selects which binary is copied into the synthesizer image: the FIPS build or the static build.
+			Args: []string{"install-executor", "--fips=" + strconv.FormatBool(fips)},
 			VolumeMounts: []corev1.VolumeMount{{
 				Name:      "sharedfs",
 				MountPath: "/eno",
