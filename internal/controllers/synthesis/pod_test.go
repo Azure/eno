@@ -303,7 +303,6 @@ var newPodTests = []struct {
 			assert.Equal(t, "test-executor-image", ic.Image)
 			assert.Empty(t, ic.Command, "must not override the image ENTRYPOINT")
 			assert.Equal(t, []string{"install-executor", "--fips=false"}, ic.Args)
-			assert.Equal(t, "static", p.Labels[executorVariantLabelKey])
 		},
 	},
 	{
@@ -313,7 +312,6 @@ var newPodTests = []struct {
 		},
 		Assert: func(t *testing.T, p *corev1.Pod) {
 			assert.Equal(t, []string{"install-executor", "--fips=true"}, p.Spec.InitContainers[0].Args)
-			assert.Equal(t, "fips", p.Labels[executorVariantLabelKey])
 		},
 	},
 	{
@@ -323,7 +321,6 @@ var newPodTests = []struct {
 		},
 		Assert: func(t *testing.T, p *corev1.Pod) {
 			assert.Equal(t, []string{"install-executor", "--fips=false"}, p.Spec.InitContainers[0].Args)
-			assert.Equal(t, "static", p.Labels[executorVariantLabelKey])
 		},
 	},
 }

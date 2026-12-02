@@ -17,18 +17,10 @@ const (
 	compositionNameLabelKey      = "eno.azure.io/composition-name"
 	compositionNamespaceLabelKey = "eno.azure.io/composition-namespace"
 	synthesizerNameLabelKey      = "eno.azure.io/synthesizer-name"
-	executorVariantLabelKey      = "eno.azure.io/executor-variant"
 
 	// Synthesizers whose image ships glibc and a FIPS-capable OpenSSL set this to "true" to run the FIPS executor; all others run the static executor.
 	synthesizerEnableFIPSAnnotation = "eno.azure.io/synthesizer-enable-fips"
 )
-
-func executorVariant(fips bool) string {
-	if fips {
-		return "fips"
-	}
-	return "static"
-}
 
 func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev1.Pod {
 	fips := syn.Annotations[synthesizerEnableFIPSAnnotation] == "true"
@@ -41,7 +33,6 @@ func newPod(cfg *Config, comp *apiv1.Composition, syn *apiv1.Synthesizer) *corev
 		compositionNamespaceLabelKey: comp.Namespace,
 		manager.SynthesisIDLabelKey:  comp.Status.InFlightSynthesis.UUID,
 		synthesizerNameLabelKey:      comp.Spec.Synthesizer.Name,
-		executorVariantLabelKey:      executorVariant(fips),
 		manager.ManagerLabelKey:      manager.ManagerLabelValue,
 	}
 	// Apply controller flag overrides first.
