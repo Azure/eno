@@ -195,12 +195,32 @@ func runController() error {
 	return mgr.Start(ctx)
 }
 
+// staticExecutorPath is the static, non-FIPS build shipped next to the controller binary in the eno-controller image.
+const staticExecutorPath = "/eno-controller-static"
+
+// executorSource returns the binary to copy into the synthesizer pod: this binary for FIPS, otherwise the static build.
+func executorSource(args []string, self string) (string, error) {
+	fs := flag.NewFlagSet("install-executor", flag.ContinueOnError)
+	fips := fs.Bool("fips", false, "Copy this FIPS binary instead of the static executor")
+	if err := fs.Parse(args); err != nil {
+		return "", fmt.Errorf("parsing install-executor flags: %w", err)
+	}
+	if *fips {
+		return self, nil
+	}
+	return staticExecutorPath, nil
+}
+
 func installExecutor() {
 	self, err := os.Executable()
 	if err != nil {
 		panic(err)
 	}
-	file, err := os.Open(self)
+	src, err := executorSource(os.Args[2:], self)
+	if err != nil {
+		panic(err)
+	}
+	file, err := os.Open(src)
 	if err != nil {
 		panic(err)
 	}

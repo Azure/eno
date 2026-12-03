@@ -20,4 +20,6 @@ FROM gcr.io/distroless/static@sha256:034df5c1737e8241f6ed6423a12e720ee0f6d6f0886
 USER 65532:65532
 
 COPY --from=builder /app/eno-controller /eno-controller
+# This build is already static, so the same binary also serves as the static executor that install-executor copies by default.
+COPY --from=builder /app/eno-controller /eno-controller-static
 ENTRYPOINT ["/eno-controller"]

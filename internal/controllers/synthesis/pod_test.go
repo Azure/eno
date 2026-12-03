@@ -294,6 +294,35 @@ var newPodTests = []struct {
 			assert.Equal(t, "value", p.Annotations["test"])
 		},
 	},
+	{
+		Name: "installer uses image entrypoint",
+		Cfg:  &Config{ExecutorImage: "test-executor-image"},
+		Assert: func(t *testing.T, p *corev1.Pod) {
+			require.Len(t, p.Spec.InitContainers, 1)
+			ic := p.Spec.InitContainers[0]
+			assert.Equal(t, "test-executor-image", ic.Image)
+			assert.Empty(t, ic.Command, "must not override the image ENTRYPOINT")
+			assert.Equal(t, []string{"install-executor", "--fips=false"}, ic.Args)
+		},
+	},
+	{
+		Name: "fips annotation selects the fips executor",
+		Synth: &apiv1.Synthesizer{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{synthesizerEnableFIPSAnnotation: "true"}},
+		},
+		Assert: func(t *testing.T, p *corev1.Pod) {
+			assert.Equal(t, []string{"install-executor", "--fips=true"}, p.Spec.InitContainers[0].Args)
+		},
+	},
+	{
+		Name: "non-true fips annotation selects the static executor",
+		Synth: &apiv1.Synthesizer{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{synthesizerEnableFIPSAnnotation: "True"}},
+		},
+		Assert: func(t *testing.T, p *corev1.Pod) {
+			assert.Equal(t, []string{"install-executor", "--fips=false"}, p.Spec.InitContainers[0].Args)
+		},
+	},
 }
 
 func TestNewPod(t *testing.T) {
