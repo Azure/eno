@@ -84,14 +84,14 @@ func TestWaitForFileChange(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "kubeconfig.yaml")
 			writeFile(t, path, kubeconfig("https://one.example.com"))
-			_, initial, err := GetRESTConfig(path)
+			_, loadedHash, err := GetRESTConfig(path)
 			require.NoError(t, err)
 
 			tc.mutate(t, path)
 
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
-			changed := WaitForFileChange(ctx, path, initial, pollInterval, func(err error) {
+			changed := WaitForFileChange(ctx, path, loadedHash, pollInterval, func(err error) {
 				t.Errorf("unexpected read error: %s", err)
 			})
 			assert.Equal(t, tc.wantChanged, changed)
@@ -114,7 +114,7 @@ func TestWaitForFileChangeSecretVolumeSymlinkSwap(t *testing.T) {
 	path := filepath.Join(dir, "kubeconfig.yaml")
 	require.NoError(t, os.Symlink(filepath.Join("..data", "kubeconfig.yaml"), path))
 
-	_, initial, err := GetRESTConfig(path)
+	_, loadedHash, err := GetRESTConfig(path)
 	require.NoError(t, err)
 
 	tmp := filepath.Join(dir, "..data_tmp")
@@ -123,7 +123,7 @@ func TestWaitForFileChangeSecretVolumeSymlinkSwap(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	assert.True(t, WaitForFileChange(ctx, path, initial, pollInterval, func(err error) {
+	assert.True(t, WaitForFileChange(ctx, path, loadedHash, pollInterval, func(err error) {
 		t.Errorf("unexpected read error: %s", err)
 	}))
 }
@@ -131,7 +131,7 @@ func TestWaitForFileChangeSecretVolumeSymlinkSwap(t *testing.T) {
 func TestWaitForFileChangeRetriesReadErrors(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kubeconfig.yaml")
 	writeFile(t, path, kubeconfig("https://one.example.com"))
-	_, initial, err := GetRESTConfig(path)
+	_, loadedHash, err := GetRESTConfig(path)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(path))
 
@@ -144,17 +144,17 @@ func TestWaitForFileChangeRetriesReadErrors(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	assert.True(t, WaitForFileChange(ctx, path, initial, pollInterval, onError))
+	assert.True(t, WaitForFileChange(ctx, path, loadedHash, pollInterval, onError))
 	assert.GreaterOrEqual(t, readErrors.Load(), int32(1))
 }
 
 func TestWaitForFileChangeStopsOnCancel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kubeconfig.yaml")
 	writeFile(t, path, kubeconfig("https://one.example.com"))
-	_, initial, err := GetRESTConfig(path)
+	_, loadedHash, err := GetRESTConfig(path)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	assert.False(t, WaitForFileChange(ctx, path, initial, time.Hour, func(error) {}))
+	assert.False(t, WaitForFileChange(ctx, path, loadedHash, time.Hour, func(error) {}))
 }

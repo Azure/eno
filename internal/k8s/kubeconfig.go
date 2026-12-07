@@ -24,8 +24,8 @@ func GetRESTConfig(filename string) (*rest.Config, [32]byte, error) {
 	return cfg, sha256.Sum256(b), nil
 }
 
-// WaitForFileChange polls filename until its contents no longer hash to initial. It returns true on a change and false when ctx is done. Read errors are reported and retried.
-func WaitForFileChange(ctx context.Context, filename string, initial [32]byte, interval time.Duration, onError func(error)) bool {
+// WaitForFileChange polls filename until its contents no longer hash to loadedHash, the hash of the bytes the caller loaded. It returns true on a change and false when ctx is done. Read errors are reported and retried.
+func WaitForFileChange(ctx context.Context, filename string, loadedHash [32]byte, interval time.Duration, onError func(error)) bool {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -39,7 +39,7 @@ func WaitForFileChange(ctx context.Context, filename string, initial [32]byte, i
 			onError(err)
 			continue
 		}
-		if sha256.Sum256(b) != initial {
+		if sha256.Sum256(b) != loadedHash {
 			return true
 		}
 	}
