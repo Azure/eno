@@ -176,23 +176,23 @@ func (k *KindWatchController) Stop(ctx context.Context) {
 }
 
 func (k *KindWatchController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := logr.FromContextOrDiscard(ctx).WithValues("group", k.gvk.Group, "version", k.gvk.Version, "kind", k.gvk.Kind)
+	logger := logr.FromContextOrDiscard(ctx).WithValues("group", k.gvk.Group, "version", k.gvk.Version, "kind", k.gvk.Kind, "name", req.Name, "namespace", req.Namespace)
 
 	meta := &metav1.PartialObjectMetadata{}
 	meta.SetGroupVersionKind(k.gvk)
 	err := k.client.Get(ctx, req.NamespacedName, meta)
-	isDeleted := errors.IsNotFound(err)
-	if err != nil && !isDeleted {
+	isNotFound := errors.IsNotFound(err)
+	if err != nil && !isNotFound {
 		logger.Error(err, "failed to get watched resource")
 		return ctrl.Result{}, err
 	}
 
 	// If deleted, we still need to process it to remove from compositions
-	if isDeleted {
+	if isNotFound {
 		meta.SetName(req.Name)
 		meta.SetNamespace(req.Namespace)
 	}
-	logger = logger.WithValues("deleted", isDeleted, "resourceVersion", meta.GetResourceVersion())
+	logger = logger.WithValues("notFound", isNotFound, "resourceVersion", meta.GetResourceVersion())
 
 	list := &apiv1.SynthesizerList{}
 	err = k.client.List(ctx, list, client.MatchingFields{
@@ -219,7 +219,7 @@ func (k *KindWatchController) Reconcile(ctx context.Context, req ctrl.Request) (
 				logger.Error(err, "failed to list compositions for synthesizer", "synthesizerName", synth.Name)
 				return ctrl.Result{}, fmt.Errorf("listing compositions: %w", err)
 			}
-			inputChanges += k.updateCompositions(logger, &synth, meta, list, isDeleted)
+			inputChanges += k.updateCompositions(logger, &synth, meta, list, isNotFound)
 		}
 
 		list := &apiv1.CompositionList{}
@@ -230,7 +230,7 @@ func (k *KindWatchController) Reconcile(ctx context.Context, req ctrl.Request) (
 			logger.Error(err, "failed to list compositions by binding", "synthesizerName", synth.Name)
 			return ctrl.Result{}, fmt.Errorf("listing compositions: %w", err)
 		}
-		inputChanges += k.updateCompositions(logger, &synth, meta, list, isDeleted)
+		inputChanges += k.updateCompositions(logger, &synth, meta, list, isNotFound)
 	}
 
 	// Most runs re-process inputs the compositions already have, so only log when an input actually changed.
