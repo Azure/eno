@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -58,7 +57,7 @@ func run() error {
 	)
 	flag.BoolVar(&debugLogging, "debug", true, "Enable debug logging")
 	flag.StringVar(&remoteKubeconfigFile, "remote-kubeconfig", "", "Path to the kubeconfig of the apiserver where the resources will be reconciled. The config from the environment is used if this is not provided")
-	flag.DurationVar(&remoteKubeconfigPollInterval, "remote-kubeconfig-poll-interval", 10*time.Second, "How often to check --remote-kubeconfig for changes. The process exits when the contents change so it restarts with fresh credentials. Zero disables the check")
+	flag.DurationVar(&remoteKubeconfigPollInterval, "remote-kubeconfig-poll-interval", 10*time.Second, "How often to check --remote-kubeconfig and the CA file it references for changes. The process exits when either changes so it restarts with fresh credentials. Zero disables the check")
 	flag.Float64Var(&remoteQPS, "remote-qps", 50, "Max requests per second to the remote apiserver")
 	flag.DurationVar(&recOpts.Timeout, "timeout", time.Minute, "Per-resource reconciliation timeout. Avoids cases where client retries/timeouts are configured poorly and the loop gets blocked")
 	flag.DurationVar(&recOpts.ReadinessPollInterval, "readiness-poll-interval", time.Second*5, "Interval at which non-ready resources will be checked for readiness")
@@ -123,9 +122,9 @@ func run() error {
 	}
 
 	remoteConfig := rest.CopyConfig(mgr.GetConfig())
-	var remoteKubeconfigHash [32]byte
+	var remoteKubeconfigHashes map[string][32]byte
 	if remoteKubeconfigFile != "" {
-		if remoteConfig, remoteKubeconfigHash, err = k8s.GetRESTConfig(remoteKubeconfigFile); err != nil {
+		if remoteConfig, remoteKubeconfigHashes, err = k8s.GetRESTConfig(remoteKubeconfigFile); err != nil {
 			return err
 		}
 	}
@@ -200,31 +199,23 @@ func run() error {
 		"remoteKubeconfigPollInterval", remoteKubeconfigPollInterval,
 	)
 
-	// The remote client is built once from the kubeconfig, so exit when it changes to let the kubelet restart the container with the new credentials.
+	// The remote client is built once from the kubeconfig and its CA file, so exit when either changes to let the kubelet restart the container with the new credentials.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var remoteKubeconfigChanged atomic.Bool
 	if remoteKubeconfigFile != "" && remoteKubeconfigPollInterval > 0 {
 		go func() {
 			onError := func(err error) {
 				logger.Error(err, "failed to read remote kubeconfig while checking for changes", "remoteKubeconfigFile", remoteKubeconfigFile)
 			}
-			if k8s.WaitForFileChange(ctx, remoteKubeconfigFile, remoteKubeconfigHash, remoteKubeconfigPollInterval, onError) {
-				logger.Info("remote kubeconfig changed, shutting down so the container restarts with the new credentials", "remoteKubeconfigFile", remoteKubeconfigFile)
-				remoteKubeconfigChanged.Store(true)
+			if k8s.WaitForFilesChange(ctx, remoteKubeconfigHashes, remoteKubeconfigPollInterval, onError) {
+				logger.Info("remote kubeconfig or its CA file changed, shutting down so the container restarts with the new credentials", "remoteKubeconfigFile", remoteKubeconfigFile)
 				cancel()
 			}
 		}()
 	}
 
-	if err := mgr.Start(ctx); err != nil {
-		return err
-	}
-	if remoteKubeconfigChanged.Load() {
-		return fmt.Errorf("remote kubeconfig %q changed", remoteKubeconfigFile)
-	}
-	return nil
+	return mgr.Start(ctx)
 }
 
 func validateTombstoneRecoveryOptions(enabled bool, compositionNamespace string) (tombstonerecovery.Options, error) {
