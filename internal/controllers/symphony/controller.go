@@ -323,8 +323,7 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			if dep.Synthesizer == "" {
 				logger.Error(fmt.Errorf("No Variation Dependency Synthesizer"),
 					"Error: variation dependency has no synthesizer set, dependency will be ignored",
-					"synthesizerName",
-					variation.Synthesizer.Name)
+					"synthesizerName", variation.Synthesizer.Name)
 				continue
 			}
 
@@ -350,10 +349,8 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			} else {
 				logger.Error(fmt.Errorf("not all synthesizer-based dependencies resolved yet"),
 					"skipping composition update",
-					"synthesizerName",
-					variation.Synthesizer.Name,
-					"compositionName",
-					comps.Items[idx].Name)
+					"synthesizerName", variation.Synthesizer.Name,
+					"compositionName", comps.Items[idx].Name)
 			}
 
 			continue
