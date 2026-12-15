@@ -344,8 +344,7 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			if idx == -1 {
 				logger.Error(fmt.Errorf("not all synthesizer-based dependencies resolved yet"),
 					"skipping composition creation",
-					"synthesizerName",
-					variation.Synthesizer.Name)
+					"synthesizerName", variation.Synthesizer.Name)
 			} else {
 				logger.Error(fmt.Errorf("not all synthesizer-based dependencies resolved yet"),
 					"skipping composition update",
