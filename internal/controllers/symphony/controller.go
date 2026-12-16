@@ -51,78 +51,109 @@ func NewControllerWithWorkers(mgr ctrl.Manager, workers int) error {
 func (c *symphonyController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := logr.FromContextOrDiscard(ctx)
 
+	// Get the Symphony resource from the informer cache
 	symph := &apiv1.Symphony{}
 	err := c.client.Get(ctx, req.NamespacedName, symph)
 	if errors.IsNotFound(err) {
 		return ctrl.Result{}, nil
 	}
+
 	if err != nil {
 		logger.Error(err, "failed to get symphony")
 		return ctrl.Result{}, err
 	}
-	logger = logger.WithValues("symphonyName", symph.Name, "symphonyNamespace", symph.Namespace, "symphonyGeneration", symph.Generation,
-		"operationID", symph.GetAzureOperationID(), "operationOrigin", symph.GetAzureOperationOrigin())
+
+	logger = logger.WithValues("symphonyName", symph.Name,
+		"symphonyNamespace", symph.Namespace,
+		"symphonyGeneration", symph.Generation,
+		"operationID", symph.GetAzureOperationID(),
+		"operationOrigin", symph.GetAzureOperationOrigin())
 	ctx = logr.NewContext(ctx, logger)
 
 	logger.Info("reconciling symphony", "variationCount", len(symph.Spec.Variations), "deleting", symph.DeletionTimestamp != nil)
+
+	// Ensure that a finalizer is added to the Symphony resource for cleanup purposes
+	// If the finalizer is not already present, add it, update the resource, and requeue
+	// Reconciliation will continue after the requeue with finalizer present
 	if controllerutil.AddFinalizer(symph, "eno.azure.io/cleanup") {
 		err := c.client.Update(ctx, symph)
 		if err != nil {
 			logger.Error(err, "failed to add finalizer")
 			return ctrl.Result{}, err
 		}
+
 		logger.Info("added cleanup finalizer to symphony")
 		return ctrl.Result{}, nil
 	}
 
+	// Get the existing compositions associated with this Symphony resource
 	existing := &apiv1.CompositionList{}
-	err = c.client.List(ctx, existing, client.InNamespace(symph.Namespace), client.MatchingFields{
-		manager.IdxCompositionsBySymphony: symph.Name,
-	})
+	err = c.client.List(ctx,
+		existing,
+		client.InNamespace(symph.Namespace),
+		client.MatchingFields{
+			manager.IdxCompositionsBySymphony: symph.Name,
+		})
 	if err != nil {
 		logger.Error(err, "failed to list existing compositions")
 		return ctrl.Result{}, err
 	}
+
 	logger = logger.WithValues("compositionCount", len(existing.Items))
 	ctx = logr.NewContext(ctx, logger)
 
+	// Remove Compositions that are no longer needed based on the current Symphony spec
 	modified, err := c.reconcileReverse(ctx, symph, existing)
 	if err != nil {
 		logger.Error(err, "failed to reconcile reverse")
 		return ctrl.Result{}, err
 	}
+
+	// If we modified any resources during reverse reconciliation, requeue to ensure consistency
 	if modified {
 		logger.Info("reconcile reverse modified resources, requeueing")
 		return ctrl.Result{}, nil
 	}
 
 	// Remove finalizer when no compositions remain
+	// DeletionTimestamp indicates that the Symphony resource is being deleted
 	if symph.DeletionTimestamp != nil {
 		logger.Info("symphony is being deleted", "remainingCompositions", len(existing.Items))
-		if len(existing.Items) > 0 || !controllerutil.RemoveFinalizer(symph, "eno.azure.io/cleanup") {
-			logger.Info("finalizer already removed from symphony")
+		if len(existing.Items) > 0 {
+			logger.Info("waiting for compositions to be deleted", "remainingCompositions", len(existing.Items))
 			return ctrl.Result{}, nil
 		}
+
+		if !controllerutil.RemoveFinalizer(symph, "eno.azure.io/cleanup") {
+			logger.Info("finalizer was already removed from symphony")
+			return ctrl.Result{}, nil
+		}
+
 		logger.Info("removing cleanup finalizer from symphony")
 		err = c.client.Update(ctx, symph)
 		if err != nil {
 			logger.Error(err, "failed to remove finalizer")
 			return ctrl.Result{}, err
 		}
+
 		logger.Info("removed cleanup finalizer from symphony")
 		return ctrl.Result{}, nil
 	}
 
+	// Create or update Compositions based on the current Symphony spec
 	modified, err = c.reconcileForward(ctx, symph, existing)
 	if err != nil {
 		logger.Error(err, "failed to reconcile forward")
 		return ctrl.Result{}, err
 	}
+
+	// If we modified any resources during forward reconciliation, requeue to ensure consistency
 	if modified {
 		logger.Info("reconcile forward modified resources, requeueing")
 		return ctrl.Result{}, nil
 	}
 
+	// Update the status of the Symphony
 	err = c.syncStatus(ctx, symph, existing)
 	if err != nil {
 		logger.Error(err, "failed to sync status")
@@ -133,6 +164,7 @@ func (c *symphonyController) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{}, nil
 }
 
+// Remove Variations that are no longer part of the Symphony spec from existing Compositions
 func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.Symphony, comps *apiv1.CompositionList) (bool, error) {
 	logger := logr.FromContextOrDiscard(ctx)
 	const deletionLabelKey = "eno.azure.io/symphony-deleting"
@@ -142,7 +174,7 @@ func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.
 		expectedSynths[variation.Synthesizer.Name] = struct{}{}
 	}
 
-	// Delete compositions when their synth has been removed from the symphony
+	// Delete compositions when their Variation is removed or their Symphony is being deleted.
 	existingBySynthName := map[string][]*apiv1.Composition{}
 	for _, comp := range comps.Items {
 		comp := comp
@@ -151,19 +183,35 @@ func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.
 		hasVariation := slices.ContainsFunc(symph.Spec.Variations, func(vrn apiv1.Variation) bool {
 			return vrn.Synthesizer.Name == comp.Spec.Synthesizer.Name
 		})
-		shouldExist := hasVariation && symph.DeletionTimestamp == nil
-		labelInSync := symph.DeletionTimestamp == nil || (comp.Labels != nil && comp.Labels[deletionLabelKey] == "true")
-		alreadyDeleted := comp.DeletionTimestamp != nil
-		if shouldExist || (alreadyDeleted && labelInSync) {
+
+		symphonyDeleting := symph.DeletionTimestamp != nil
+
+		// Keep compositions that are still desired by an active Symphony.
+		if hasVariation && !symphonyDeleting {
 			continue
 		}
 
-		// Signal that the deletion was caused by symphony deletion, not because the variation was removed
-		if !labelInSync {
+		hasDeletionLabel := comp.Labels != nil && comp.Labels[deletionLabelKey] == "true"
+
+		// When the Symphony is being deleted, label its Compositions before deleting them.
+		// This requires two reconciliations: one to persist the label and another to delete.
+		// When only a Variation is removed, delete its Composition without adding the label.
+		needsDeletionLabel := symphonyDeleting && !hasDeletionLabel
+		alreadyDeleted := comp.DeletionTimestamp != nil
+
+		// Skip compositions already being deleted that do not need any label changes.
+		if alreadyDeleted && !needsDeletionLabel {
+			continue
+		}
+
+		// Add the deletion label if the Symphony is being deleted
+		// This ensures that the composition is labeled for deletion before the actual delete operation.
+		if needsDeletionLabel {
 			logger.Info("labeling composition before deletion", "compositionName", comp.Name, "compositionNamespace", comp.Namespace, "reason", "symphony deletion")
 			if comp.Labels == nil {
 				comp.Labels = map[string]string{}
 			}
+
 			comp.Labels[deletionLabelKey] = "true"
 
 			err := c.client.Update(ctx, &comp)
@@ -171,10 +219,13 @@ func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.
 				logger.Error(err, "failed to update composition labels before deletion", "compositionName", comp.Name, "compositionNamespace", comp.Namespace)
 				return false, fmt.Errorf("updating composition labels: %w", err)
 			}
+
 			logger.Info("labeled composition before deleting it", "compositionName", comp.Name, "compositionNamespace", comp.Namespace)
 			return true, nil
 		}
 
+		// Delete the Composition because its Variation was removed,
+		// or its Symphony is being deleted and the Composition has already been labeled.
 		err := c.client.Delete(ctx, &comp)
 		if err != nil {
 			logger.Error(err, "failed to delete composition", "compositionName", comp.Name, "compositionNamespace", comp.Namespace)
@@ -192,7 +243,11 @@ func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.
 		}
 
 		logger.Info("found duplicate compositions for synthesizer", "synthesizerName", synthName, "duplicateCount", len(comps))
-		sort.Slice(comps, func(i, j int) bool { return comps[i].CreationTimestamp.Before(&comps[j].CreationTimestamp) })
+		sort.Slice(comps, func(i, j int) bool {
+			return comps[i].
+				CreationTimestamp.
+				Before(&comps[j].CreationTimestamp)
+		})
 
 		err := c.client.Delete(ctx, comps[0])
 		if err != nil {
@@ -207,6 +262,7 @@ func (c *symphonyController) reconcileReverse(ctx context.Context, symph *apiv1.
 	return false, nil
 }
 
+// Create or update Compositions for all Variations in the Symphony spec, respecting dependency order.
 func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.Symphony, comps *apiv1.CompositionList) (modified bool, err error) {
 	logger := logr.FromContextOrDiscard(ctx)
 
@@ -251,7 +307,6 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 
 	// Sync forward (create/update) — process ALL variations in dependency order
 	for _, variation := range sortedVariations {
-
 		comp := &apiv1.Composition{}
 		comp.Namespace = symph.Namespace
 		comp.GenerateName = variation.Synthesizer.Name + "-"
@@ -271,8 +326,10 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 					"synthesizerName", variation.Synthesizer.Name)
 				continue
 			}
+
 			validDeps = append(validDeps, dep)
 		}
+
 		deps, allresolved := resolveVariationDeps(validDeps, compBySynth)
 
 		comp.Spec.DependsOn = deps
@@ -291,8 +348,10 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			} else {
 				logger.Error(fmt.Errorf("not all synthesizer-based dependencies resolved yet"),
 					"skipping composition update",
-					"synthesizerName", variation.Synthesizer.Name, "compositionName", comps.Items[idx].Name)
+					"synthesizerName", variation.Synthesizer.Name,
+					"compositionName", comps.Items[idx].Name)
 			}
+
 			continue
 		}
 
@@ -304,6 +363,7 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 		logger := logger.WithValues("compositionName", comp.Name, "compositionNamespace", comp.Namespace,
 			"operationID", comp.GetAzureOperationID(), "operationOrigin", comp.GetAzureOperationOrigin())
 
+		// If the composition does not already exist, create it.
 		if idx == -1 {
 			// Assumption to ensure idx == -1 works correctly.
 			// noCacheClient.List returns all compositions in the namespace, which under the below assumptions is correct.
@@ -316,6 +376,7 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 				logger.Error(err, "failed to list compositions without cache", "synthesizerName", variation.Synthesizer.Name)
 				return false, fmt.Errorf("listing existing compositions without cache: %w", err)
 			}
+
 			for _, cur := range comps.Items {
 				owner := metav1.GetControllerOf(&cur)
 				if owner != nil && owner.UID == symph.UID && cur.Spec.Synthesizer.Name == variation.Synthesizer.Name {
@@ -330,10 +391,12 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 				logger.Info("skipping composition creation because the namespace is being terminated")
 				return false, nil
 			}
+
 			if err != nil {
 				logger.Error(err, "failed to create composition", "synthesizerName", variation.Synthesizer.Name)
 				return false, fmt.Errorf("creating composition: %w", err)
 			}
+
 			logger.Info("created composition for symphony", "compositionName", comp.Name, "synthesizerName", variation.Synthesizer.Name)
 			// Add to compBySynth so later iterations can resolve deps on this composition
 			compBySynth[variation.Synthesizer.Name] = comp
@@ -341,11 +404,13 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			continue
 		}
 
-		// Diff and update if needed
+		// Compare if the existing composition matches the desired variation
 		existing := comps.Items[idx]
 		if equality.Semantic.DeepEqual(comp.Spec, existing.Spec) && !coalesceMetadata(&variation, &existing) {
 			continue // already matches
 		}
+
+		// Update the existing composition to match the desired variation.
 		logger.Info("updating composition to match variation", "compositionName", existing.Name, "compositionNamespace", existing.Namespace, "synthesizerName", variation.Synthesizer.Name)
 		existing.Spec = comp.Spec
 		err = c.client.Update(ctx, &existing)
@@ -353,6 +418,7 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 			logger.Error(err, "failed to update composition", "compositionName", existing.Name, "compositionNamespace", existing.Namespace, "synthesizerName", variation.Synthesizer.Name)
 			return false, fmt.Errorf("updating existing composition: %w", err)
 		}
+
 		logger.Info("updated composition because its variation changed")
 		modified = true
 	}
@@ -407,9 +473,11 @@ func (c *symphonyController) buildStatus(symph *apiv1.Symphony, comps *apiv1.Com
 		if newStatus.Ready.Before(syn.Ready) || newStatus.Ready == nil {
 			newStatus.Ready = syn.Ready
 		}
+
 		if newStatus.Reconciled.Before(syn.Reconciled) || newStatus.Reconciled == nil {
 			newStatus.Reconciled = syn.Reconciled
 		}
+
 		if newStatus.Synthesized.Before(syn.Synthesized) || newStatus.Synthesized == nil {
 			newStatus.Synthesized = syn.Synthesized
 		}
@@ -526,6 +594,7 @@ func pruneAnnotations(variation *apiv1.Variation, existing *apiv1.Composition) b
 			}
 		}
 	}
+
 	return changed
 }
 
