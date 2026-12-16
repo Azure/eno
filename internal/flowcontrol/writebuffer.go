@@ -112,7 +112,7 @@ func (w *ResourceSliceWriteBuffer) processQueueItem(ctx context.Context) bool {
 	delete(w.state, sliceNSN)
 
 	// Limit the number of operations per patch request
-	const max = (10000 / 2) - 2 // 2 ops to initialize status + 2 ops per resource
+	const max = (10000 - 4) / 2 // 4 ops to initialize status + 2 ops per resource
 	if len(updates) > max {
 		logger.Info("limiting updates per patch request", "totalUpdates", len(updates), "processingNow", max, "deferredUpdates", len(updates)-max)
 		w.state[sliceNSN] = updates[max:]
@@ -196,6 +196,11 @@ func (*ResourceSliceWriteBuffer) buildPatch(slice *apiv1.ResourceSlice, updates 
 
 	if len(unsafeSlice) == 0 {
 		patches = append(patches,
+			&jsonPatch{
+				Op:    "test", // initializing status replaces it, so reject stale informer state first
+				Path:  "/metadata/resourceVersion",
+				Value: slice.ResourceVersion,
+			},
 			&jsonPatch{
 				Op:    "add",
 				Path:  "/status",

@@ -75,6 +75,47 @@ func TestResourceSliceStatusUpdateExtendsPartialStatus(t *testing.T) {
 	assert.Empty(t, w.state)
 }
 
+func TestResourceSliceStatusUpdateStaleInitialization(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	var cachedSlice *apiv1.ResourceSlice
+	cli := testutil.NewClientWithInterceptors(t, &interceptor.Funcs{
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if cachedSlice != nil {
+				cachedSlice.DeepCopyInto(obj.(*apiv1.ResourceSlice))
+				return nil
+			}
+			return cli.Get(ctx, key, obj, opts...)
+		},
+	})
+	w := NewResourceSliceWriteBuffer(cli)
+
+	slice := &apiv1.ResourceSlice{}
+	slice.Name = "test-slice-stale-status"
+	slice.Spec.Resources = make([]apiv1.Manifest, 3)
+	require.NoError(t, cli.Create(ctx, slice))
+	cachedSlice = slice.DeepCopy()
+
+	// A previous write has reached the server, but not the informer cache.
+	slice.Status.Resources = []apiv1.ResourceState{{Reconciled: true}, {}, {}}
+	require.NoError(t, cli.Status().Update(ctx, slice))
+	req := &resource.ManifestRef{Slice: client.ObjectKeyFromObject(slice), Index: 2}
+	w.PatchStatusAsync(ctx, req, setReconciled())
+
+	w.processQueueItem(ctx)
+
+	cachedSlice = nil
+	require.NoError(t, cli.Get(ctx, req.Slice, slice))
+	assert.Equal(t, []apiv1.ResourceState{{Reconciled: true}, {}, {}}, slice.Status.Resources,
+		"stale initialization must not overwrite previously reconciled resource status")
+	assert.Len(t, w.state[req.Slice], 1)
+
+	// Retrying against the refreshed cache preserves the previous write.
+	w.processQueueItem(ctx)
+	require.NoError(t, cli.Get(ctx, req.Slice, slice))
+	assert.Equal(t, []apiv1.ResourceState{{Reconciled: true}, {}, {Reconciled: true}}, slice.Status.Resources)
+	assert.Empty(t, w.state)
+}
+
 func TestResourceSliceStatusUpdateOrdering(t *testing.T) {
 	ctx := testutil.NewContext(t)
 	cli := testutil.NewClient(t)
@@ -377,6 +418,57 @@ func TestWriteBufferIntegration(t *testing.T) {
 		}
 		return len(slice.Status.Resources) > 0
 	})
+}
+
+func TestWriteBufferIntegrationStaleInitialization(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	cli, err := client.NewWithWatch(mgr.RestConfig, client.Options{Scheme: mgr.GetScheme()})
+	require.NoError(t, err)
+
+	slice := &apiv1.ResourceSlice{}
+	slice.Name = "test-slice-stale-status"
+	slice.Namespace = "default"
+	slice.Spec.Resources = make([]apiv1.Manifest, 3)
+	require.NoError(t, cli.Create(ctx, slice))
+	cachedSlice := slice.DeepCopy()
+
+	slice.Status.Resources = []apiv1.ResourceState{{Reconciled: true}, {}, {}}
+	require.NoError(t, cli.Status().Update(ctx, slice))
+	require.NotEqual(t, cachedSlice.ResourceVersion, slice.ResourceVersion)
+
+	var patchErr error
+	w := NewResourceSliceWriteBuffer(interceptor.NewClient(cli, interceptor.Funcs{
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if cachedSlice != nil {
+				cachedSlice.DeepCopyInto(obj.(*apiv1.ResourceSlice))
+				return nil
+			}
+			return cli.Get(ctx, key, obj, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, cli client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			patchErr = cli.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+			return patchErr
+		},
+	}))
+	t.Cleanup(w.queue.ShutDown)
+	req := &resource.ManifestRef{Slice: client.ObjectKeyFromObject(slice), Index: 2}
+	w.PatchStatusAsync(ctx, req, setReconciled())
+
+	// Force a stale read while sending the patch to the real API server.
+	w.processQueueItem(ctx)
+	assert.True(t, k8serrors.IsInvalid(patchErr), "expected an invalid patch error, got %v", patchErr)
+	require.NoError(t, cli.Get(ctx, req.Slice, slice))
+	assert.Equal(t, []apiv1.ResourceState{{Reconciled: true}, {}, {}}, slice.Status.Resources)
+	require.Len(t, w.state[req.Slice], 1)
+
+	// Refreshing the read allows the buffered update to succeed without losing status.
+	cachedSlice = nil
+	w.processQueueItem(ctx)
+	require.NoError(t, patchErr)
+	require.NoError(t, cli.Get(ctx, req.Slice, slice))
+	assert.Equal(t, []apiv1.ResourceState{{Reconciled: true}, {}, {Reconciled: true}}, slice.Status.Resources)
+	assert.Empty(t, w.state)
 }
 
 func TestWriteBufferIntegrationOpLimit(t *testing.T) {
