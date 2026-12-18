@@ -60,7 +60,8 @@ func updateDisableReconciliation(logger logr.Logger, comp *apiv1.Composition, no
 
 	if anno[disableReconciliationKey] == "true" {
 		status = &apiv1.DisableReconciliationStatus{Disabled: true}
-		if s := comp.Status.DisableReconciliation; s != nil && !s.DisableReconciliationFirstObservedTime.IsZero() {
+		// Without an expiry annotation, a status whose deadline has passed is left over from an expired pause whose status cleanup didn't finish, so treat this as a new pause instead of expiring it immediately.
+		if s := comp.Status.DisableReconciliation; s != nil && !s.DisableReconciliationFirstObservedTime.IsZero() && (hasUntil || s.DisableUntil == nil || now.Before(s.DisableUntil.Time)) {
 			status.DisableReconciliationFirstObservedTime = s.DisableReconciliationFirstObservedTime
 		} else {
 			status.DisableReconciliationFirstObservedTime = metav1.NewTime(now.UTC().Truncate(time.Second))
