@@ -35,6 +35,24 @@ metadata:
     eno.azure.io/disable-reconciliation: "true"
 ```
 
+### Pausing a Composition
+
+Setting `eno.azure.io/disable-reconciliation: "true"` on a Composition pauses reconciliation of all its resources. For Compositions owned by a Symphony, a pause set directly on the Composition (not through the Symphony variation) is temporary:
+
+```yaml
+metadata:
+  annotations:
+    eno.azure.io/disable-reconciliation: "true"
+    # Optional: when the pause ends (RFC3339). Defaults to 7 days after Eno first observes the pause.
+    eno.azure.io/disable-reconciliation-until: "2026-12-23T17:00:00Z"
+```
+
+- Set both annotations in a single command so the expiry isn't removed before the pause is observed.
+- When the expiry passes, Eno removes both annotations. Resources reconcile again on their next reconciliation (for example, the next resynthesis or `eno.azure.io/reconcile-interval`); expiry does not force a resynthesis.
+- An invalid expiry leaves both annotations unchanged. Eno logs an error and keeps reconciliation paused until you correct the timestamp or remove the pause. Expiries more than 7 days away are honored but logged as a warning.
+- The pause is reported in `status.disableReconciliation` (`disabled`, `disableReconciliationFirstObservedTime`, `disableUntil`). If the expiry is invalid, `disableUntil` is omitted.
+- Pauses set through the Symphony variation, and `eno.azure.io/disable-reconciliation` on individual resources, are permanent and unaffected.
+
 ### Automatic Deletion
 
 Resources are automatically cleaned up when:

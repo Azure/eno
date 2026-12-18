@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func TestBasics(t *testing.T) {
@@ -177,6 +178,199 @@ func TestBasics(t *testing.T) {
 	err = cli.List(ctx, comps)
 	require.NoError(t, err)
 	assert.Len(t, comps.Items, 0)
+}
+
+func TestManualDisableReconciliation(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	cli := mgr.GetClient()
+	reader := mgr.GetAPIReader()
+	require.NoError(t, NewController(mgr.Manager))
+	mgr.Start(t)
+
+	sym := &apiv1.Symphony{}
+	sym.Name, sym.Namespace = "manual-disable", "default"
+	sym.Spec.Variations = []apiv1.Variation{variation("manual")}
+	require.NoError(t, cli.Create(ctx, sym))
+
+	comps := &apiv1.CompositionList{}
+	testutil.Eventually(t, func() bool {
+		return reader.List(ctx, comps) == nil && len(comps.Items) == 1
+	})
+	comp := &comps.Items[0]
+	comp.Status.Simplified = &apiv1.SimplifiedStatus{Status: "Ready"}
+	require.NoError(t, cli.Status().Update(ctx, comp))
+	original := comp.DeepCopy()
+	key := client.ObjectKeyFromObject(comp)
+
+	waitFor := func(condition func(*apiv1.DisableReconciliationStatus) bool) {
+		t.Helper()
+		testutil.Eventually(t, func() bool {
+			comp = &apiv1.Composition{}
+			require.NoError(t, reader.Get(ctx, key, comp))
+			return condition(comp.Status.DisableReconciliation)
+		})
+		assert.Equal(t, original.Spec, comp.Spec)
+		assert.Equal(t, original.Generation, comp.Generation)
+		assert.Equal(t, original.Status.Simplified, comp.Status.Simplified)
+		assert.Equal(t, "keep", comp.Annotations["unrelated"])
+	}
+
+	// Only the Composition changes; its owner must observe the annotation update.
+	comp.Annotations = map[string]string{disableReconciliationKey: "true", "unrelated": "keep"}
+	earliest := time.Now().Truncate(time.Second)
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s != nil && s.Disabled && s.DisableUntil != nil
+	})
+	status := comp.Status.DisableReconciliation
+	first := status.DisableReconciliationFirstObservedTime
+	require.False(t, first.Time.Before(earliest))
+	require.False(t, first.Time.After(time.Now()))
+	assert.Equal(t, 7*24*time.Hour, status.DisableUntil.Sub(first.Time))
+	assert.Equal(t, status.DisableUntil.UTC().Format(time.RFC3339), comp.Annotations[disableReconciliationUntilKey])
+	assert.Equal(t, "true", comp.Annotations[disableReconciliationKey])
+
+	// An invalid extension must not remove the disable or retain the old deadline in status.
+	comp.Annotations[disableReconciliationUntilKey] = "invalid"
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s != nil && s.Disabled && s.DisableUntil == nil
+	})
+	assert.Equal(t, "true", comp.Annotations[disableReconciliationKey])
+	assert.Equal(t, "invalid", comp.Annotations[disableReconciliationUntilKey])
+
+	extended := first.Add(14 * 24 * time.Hour)
+	comp.Annotations[disableReconciliationUntilKey] = extended.UTC().Format(time.RFC3339)
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s != nil && s.Disabled && s.DisableUntil != nil && s.DisableUntil.Time.Equal(extended)
+	})
+	assert.Equal(t, first, comp.Status.DisableReconciliation.DisableReconciliationFirstObservedTime)
+	assert.Equal(t, extended.UTC().Format(time.RFC3339), comp.Annotations[disableReconciliationUntilKey])
+
+	delete(comp.Annotations, disableReconciliationKey)
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s == nil
+	})
+	assert.NotContains(t, comp.Annotations, disableReconciliationUntilKey)
+
+	// Expire a second disable through the API rather than waiting for a timer.
+	comp.Annotations[disableReconciliationKey] = "true"
+	comp.Annotations[disableReconciliationUntilKey] = extended.UTC().Format(time.RFC3339)
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s != nil && s.Disabled && s.DisableUntil != nil
+	})
+	comp.Annotations[disableReconciliationUntilKey] = first.Add(-time.Hour).UTC().Format(time.RFC3339)
+	require.NoError(t, cli.Update(ctx, comp))
+	waitFor(func(s *apiv1.DisableReconciliationStatus) bool {
+		return s == nil
+	})
+	assert.NotContains(t, comp.Annotations, disableReconciliationKey)
+	assert.NotContains(t, comp.Annotations, disableReconciliationUntilKey)
+}
+
+func TestDisableReconciliationExistingComposition(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	cli := mgr.GetClient()
+	reader := mgr.GetAPIReader()
+	require.NoError(t, NewController(mgr.Manager))
+
+	sym := &apiv1.Symphony{}
+	sym.Name, sym.Namespace = "existing-disable", "default"
+	sym.Spec.Variations = []apiv1.Variation{variation("manual"), variation("permanent")}
+	sym.Spec.Variations[1].Annotations = map[string]string{disableReconciliationKey: "true"}
+	require.NoError(t, cli.Create(ctx, sym))
+
+	// Both Compositions are already disabled when the controller starts.
+	for _, v := range sym.Spec.Variations {
+		comp := &apiv1.Composition{}
+		comp.Name, comp.Namespace = v.Synthesizer.Name, sym.Namespace
+		comp.Spec.Synthesizer = v.Synthesizer
+		comp.Annotations = map[string]string{disableReconciliationKey: "true"}
+		require.NoError(t, controllerutil.SetControllerReference(sym, comp, mgr.GetScheme()))
+		require.NoError(t, cli.Create(ctx, comp))
+	}
+	mgr.Start(t)
+
+	manualKey := client.ObjectKey{Name: "manual", Namespace: sym.Namespace}
+	testutil.Eventually(t, func() bool {
+		comp := &apiv1.Composition{}
+		require.NoError(t, reader.Get(ctx, manualKey, comp))
+		return comp.Annotations[disableReconciliationUntilKey] != "" && comp.Status.DisableReconciliation != nil
+	})
+	permanent := &apiv1.Composition{}
+	require.NoError(t, reader.Get(ctx, client.ObjectKey{Name: "permanent", Namespace: sym.Namespace}, permanent))
+	assert.Equal(t, "true", permanent.Annotations[disableReconciliationKey])
+	assert.NotContains(t, permanent.Annotations, disableReconciliationUntilKey)
+	assert.Nil(t, permanent.Status.DisableReconciliation)
+
+	// Transfer ownership and explicitly prune the old expiry.
+	require.NoError(t, reader.Get(ctx, client.ObjectKeyFromObject(sym), sym))
+	before := sym.DeepCopy()
+	sym.Spec.Variations[0].Annotations = map[string]string{disableReconciliationKey: "true", disableReconciliationUntilKey: ""}
+	require.NoError(t, cli.Patch(ctx, sym, client.MergeFrom(before)))
+	testutil.Eventually(t, func() bool {
+		current := &apiv1.Symphony{}
+		require.NoError(t, reader.Get(ctx, client.ObjectKeyFromObject(sym), current))
+		return current.Status.ObservedGeneration == sym.Generation
+	})
+	for _, name := range []string{"manual", "permanent"} {
+		comp := &apiv1.Composition{}
+		require.NoError(t, reader.Get(ctx, client.ObjectKey{Name: name, Namespace: sym.Namespace}, comp))
+		assert.Equal(t, "true", comp.Annotations[disableReconciliationKey], name)
+		assert.NotContains(t, comp.Annotations, disableReconciliationUntilKey, name)
+		assert.Nil(t, comp.Status.DisableReconciliation, name)
+	}
+}
+
+func TestDisableReconciliationConflict(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	cli := mgr.GetClient()
+	c := &symphonyController{client: cli}
+	v := variation("manual")
+	comp := &apiv1.Composition{}
+	comp.Name, comp.Namespace = "extended-disable", "default"
+	comp.Spec.Synthesizer = v.Synthesizer
+	comp.Annotations = map[string]string{
+		disableReconciliationKey:      "true",
+		disableReconciliationUntilKey: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+	}
+	require.NoError(t, cli.Create(ctx, comp))
+
+	// Reconcile the stale object deterministically after an operator extends the deadline.
+	stale := comp.DeepCopy()
+	extended := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	comp.Annotations[disableReconciliationUntilKey] = extended
+	require.NoError(t, cli.Update(ctx, comp))
+	_, err := c.syncDisableReconciliation(ctx, &v, stale)
+	require.True(t, errors.IsConflict(err), "expected a conflict, got %v", err)
+
+	key := client.ObjectKeyFromObject(comp)
+	fresh := &apiv1.Composition{}
+	require.NoError(t, mgr.GetAPIReader().Get(ctx, key, fresh))
+	require.Equal(t, comp.Annotations, fresh.Annotations)
+	require.Nil(t, fresh.Status.DisableReconciliation)
+
+	changed, err := c.syncDisableReconciliation(ctx, &v, fresh)
+	require.NoError(t, err)
+	require.True(t, changed)
+	stored := &apiv1.Composition{}
+	require.NoError(t, mgr.GetAPIReader().Get(ctx, key, stored))
+	require.NotNil(t, stored.Status.DisableReconciliation)
+	require.NotNil(t, stored.Status.DisableReconciliation.DisableUntil)
+	assert.Equal(t, extended, stored.Status.DisableReconciliation.DisableUntil.UTC().Format(time.RFC3339))
+
+	version := stored.ResourceVersion
+	changed, err = c.syncDisableReconciliation(ctx, &v, stored)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	require.NoError(t, mgr.GetAPIReader().Get(ctx, key, fresh))
+	assert.Equal(t, version, fresh.ResourceVersion)
 }
 
 // TestSymphonyDuplicateCleanup proves that the newest compositions are deleted if multiple exist for a given synthesizer.

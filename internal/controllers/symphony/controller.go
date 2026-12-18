@@ -289,6 +289,14 @@ func (c *symphonyController) reconcileForward(ctx context.Context, symph *apiv1.
 
 			return true, nil
 		}
+
+		if existing.DeletionTimestamp == nil {
+			changed, err := c.syncDisableReconciliation(ctx, &variation, existing)
+			if err != nil {
+				return false, err
+			}
+			modified = modified || changed
+		}
 	}
 
 	// NEW: Build map of synthesizer name -> existing composition for dependency resolution

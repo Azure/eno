@@ -88,6 +88,20 @@ type CompositionStatus struct {
 
 	// Set when composition is blocked by dependency constraints. Cleared when unblock
 	DependencyStatus *DependencyStatus `json:"dependencyStatus,omitempty"`
+
+	// DisableReconciliation records a Composition-level pause, not pauses on individual resources. Cleared when reconciliation resumes.
+	DisableReconciliation *DisableReconciliationStatus `json:"disableReconciliation,omitempty"`
+}
+
+type DisableReconciliationStatus struct {
+	// Disabled is true while reconciliation is paused for the Composition.
+	Disabled bool `json:"disabled"`
+
+	// DisableReconciliationFirstObservedTime is when Eno first observed the current pause.
+	DisableReconciliationFirstObservedTime metav1.Time `json:"disableReconciliationFirstObservedTime"`
+
+	// DisableUntil is when reconciliation resumes automatically. Omitted for indefinite pauses.
+	DisableUntil *metav1.Time `json:"disableUntil,omitempty"`
 }
 
 // DependencyStatus holds the information regarding the composition's dependencies.

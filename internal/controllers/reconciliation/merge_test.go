@@ -203,21 +203,28 @@ func TestRemovePropertyAndOwnership(t *testing.T) {
 	// Creation
 	waitForReadiness(t, mgr, comp, syn, nil)
 
-	// Remove the field ownership metadata
+	// Remove the field ownership metadata. The reconcile triggered by the readiness status update may still be in flight and restore it (more likely with ConsistentGetFromCache in kube-apiserver 1.38+), so retry until the reset sticks.
 	cm := &corev1.ConfigMap{}
 	cm.Name = "test-obj"
 	cm.Namespace = "default"
-	require.NoError(t, mgr.DownstreamClient.Patch(ctx, cm, client.RawPatch(types.JSONPatchType, []byte(`[{"op": "replace", "path": "/metadata/managedFields", "value": [{}]}]`))))
+	testutil.Eventually(t, func() bool {
+		if err := mgr.DownstreamClient.Patch(ctx, cm, client.RawPatch(types.JSONPatchType, []byte(`[{"op": "replace", "path": "/metadata/managedFields", "value": [{}]}]`))); err != nil {
+			t.Logf("failed to reset managed fields: %s", err)
+			return false
+		}
+		if err := mgr.DownstreamClient.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil {
+			t.Logf("failed to get configmap: %s", err)
+			return false
+		}
+		return cm.ManagedFields == nil
+	})
 
 	// Sanity check the current state of the CM
-	err := mgr.DownstreamClient.Get(ctx, client.ObjectKeyFromObject(cm), cm)
-	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"foo": "bar", "baz": "qux"}, cm.Labels)
 	assert.Equal(t, map[string]string{"foo": "bar", "baz": "qux"}, cm.Data)
-	assert.Nil(t, cm.ManagedFields)
 
 	// Update
-	err = retry.RetryOnConflict(testutil.Backoff, func() error {
+	err := retry.RetryOnConflict(testutil.Backoff, func() error {
 		upstream.Get(ctx, client.ObjectKeyFromObject(syn), syn)
 		syn.Spec.Image = "updated"
 		return upstream.Update(ctx, syn)
