@@ -27,16 +27,17 @@ func newPausedComposition(until string) *apiv1.Composition {
 func TestDisableReconciliationUntil(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
-	t.Run("pending pause requeues at its expiry", func(t *testing.T) {
+	t.Run("pending pause is left in place", func(t *testing.T) {
 		ctx := testutil.NewContext(t)
 		comp := newPausedComposition("2026-12-17")
 		cli := testutil.NewClient(t, comp)
 		c := &compositionController{client: cli}
 
-		modified, remaining, err := c.reconcileDisableReconciliation(ctx, comp, now)
+		removed, err := c.removeExpiredDisableReconciliation(ctx, comp, now)
 		require.NoError(t, err)
-		assert.False(t, modified)
-		assert.Equal(t, 12*time.Hour, remaining)
+		assert.False(t, removed)
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(comp), comp))
+		assert.Equal(t, "2026-12-17", comp.Annotations[apiv1.DisableReconciliationUntilAnnotation])
 	})
 
 	t.Run("invalid value is left in place", func(t *testing.T) {
@@ -45,10 +46,9 @@ func TestDisableReconciliationUntil(t *testing.T) {
 		cli := testutil.NewClient(t, comp)
 		c := &compositionController{client: cli}
 
-		modified, remaining, err := c.reconcileDisableReconciliation(ctx, comp, now)
+		removed, err := c.removeExpiredDisableReconciliation(ctx, comp, now)
 		require.NoError(t, err)
-		assert.False(t, modified)
-		assert.Zero(t, remaining)
+		assert.False(t, removed)
 		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(comp), comp))
 		assert.Equal(t, "next tuesday", comp.Annotations[apiv1.DisableReconciliationUntilAnnotation])
 	})
@@ -60,10 +60,9 @@ func TestDisableReconciliationUntil(t *testing.T) {
 		cli := testutil.NewClient(t, comp)
 		c := &compositionController{client: cli}
 
-		modified, remaining, err := c.reconcileDisableReconciliation(ctx, comp, now)
+		removed, err := c.removeExpiredDisableReconciliation(ctx, comp, now)
 		require.NoError(t, err)
-		assert.True(t, modified)
-		assert.Zero(t, remaining)
+		assert.True(t, removed)
 		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(comp), comp))
 		assert.Equal(t, map[string]string{"eno.azure.io/disable-reconciliation": "true", "unrelated": "keep"}, comp.Annotations, "only the expired annotation is removed")
 	})
@@ -84,22 +83,22 @@ func TestDisableReconciliationUntil(t *testing.T) {
 		cli := testutil.NewClient(t, comp, sym)
 		c := &compositionController{client: cli}
 
-		modified, remaining, err := c.reconcileDisableReconciliation(ctx, comp, now)
+		removed, err := c.removeExpiredDisableReconciliation(ctx, comp, now)
 		require.NoError(t, err)
-		assert.False(t, modified)
-		assert.Zero(t, remaining)
+		assert.False(t, removed)
 		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(comp), comp))
 		assert.Equal(t, until, comp.Annotations[apiv1.DisableReconciliationUntilAnnotation])
 	})
 
-	t.Run("reconcile requeues at the expiry", func(t *testing.T) {
+	t.Run("reconcile removes an expired pause", func(t *testing.T) {
 		ctx := testutil.NewContext(t)
-		comp := newPausedComposition(time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		comp := newPausedComposition(time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 		cli := testutil.NewClient(t, comp)
 		c := &compositionController{client: cli}
 
-		result, err := c.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(comp)})
+		_, err := c.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(comp)})
 		require.NoError(t, err)
-		assert.InDelta(t, time.Hour, result.RequeueAfter, float64(5*time.Second))
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(comp), comp))
+		assert.NotContains(t, comp.Annotations, apiv1.DisableReconciliationUntilAnnotation)
 	})
 }

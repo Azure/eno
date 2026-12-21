@@ -133,10 +133,10 @@ func (c *compositionController) newSynthEventHandler() handler.TypedEventHandler
 	return handler.TypedEnqueueRequestsFromMapFunc(fn)
 }
 
-func (c *compositionController) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+func (c *compositionController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := logr.FromContextOrDiscard(ctx)
 	comp := &apiv1.Composition{}
-	err = c.client.Get(ctx, req.NamespacedName, comp)
+	err := c.client.Get(ctx, req.NamespacedName, comp)
 	if errors.IsNotFound(err) {
 		return ctrl.Result{}, nil
 	}
@@ -162,21 +162,13 @@ func (c *compositionController) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	pauseModified, pauseRemaining, err := c.reconcileDisableReconciliation(logr.NewContext(ctx, logger), comp, time.Now())
+	pauseRemoved, err := c.removeExpiredDisableReconciliation(logr.NewContext(ctx, logger), comp, time.Now())
 	if err != nil {
-		logger.Error(err, "failed to reconcile eno.azure.io/disable-reconciliation-until")
+		logger.Error(err, "failed to remove expired eno.azure.io/disable-reconciliation-until")
 		return ctrl.Result{}, err
 	}
-	if pauseModified {
+	if pauseRemoved {
 		return ctrl.Result{}, nil
-	}
-	if pauseRemaining > 0 {
-		// Come back when the pause expires, whichever path the rest of this reconcile takes.
-		defer func() {
-			if err == nil && !result.Requeue && (result.RequeueAfter == 0 || result.RequeueAfter > pauseRemaining) {
-				result.RequeueAfter = pauseRemaining
-			}
-		}()
 	}
 
 	synth := &apiv1.Synthesizer{}

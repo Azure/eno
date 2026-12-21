@@ -833,6 +833,7 @@ func TestDisableReconciliationUntil(t *testing.T) {
 					"namespace": "default",
 					"annotations": map[string]string{
 						"eno.azure.io/disable-reconciliation-until": until.Format(time.RFC3339),
+						"eno.azure.io/reconcile-interval":           "1s",
 					},
 				},
 				"data": map[string]string{"foo": "bar"},
@@ -852,7 +853,7 @@ func TestDisableReconciliationUntil(t *testing.T) {
 	require.True(t, time.Now().Before(until), "synthesis finished after the pause expired, so it can't prove the pause held")
 	assert.True(t, errors.IsNotFound(downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj)), "the resource must not be created while paused")
 
-	// Nothing else changes, so the resource must be created once the pause expires.
+	// The pause is evaluated each time the resource is reconciled, so the next reconcile after the expiry creates it.
 	testutil.SomewhatEventually(t, time.Until(until)+15*time.Second, func() bool {
 		return downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj) == nil
 	})

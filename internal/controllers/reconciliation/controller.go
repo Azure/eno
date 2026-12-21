@@ -557,11 +557,6 @@ func (c *Controller) requeue(logger logr.Logger, resource *resource.Snapshot, re
 		return ctrl.Result{}, nil
 	}
 
-	// Resume as soon as an eno.azure.io/disable-reconciliation-until pause expires, since expiry and removing the annotation don't requeue resources.
-	if !resource.DisableUntil.IsZero() {
-		return ctrl.Result{RequeueAfter: time.Until(resource.DisableUntil) + time.Second}, nil
-	}
-
 	// Determine the reconcile interval. An explicit eno.azure.io/reconcile-interval always
 	// wins. When it's absent but the resource opts in via eno.azure.io/use-default-reconcile-interval,
 	// fall back to the controller's default interval so drift (e.g. an accidental deletion of a

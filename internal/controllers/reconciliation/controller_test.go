@@ -127,17 +127,6 @@ func TestRequeue(t *testing.T) {
 			defaultReconcile: 15 * time.Second,
 			expectedResult:   0,
 		},
-		{
-			name: "paused by composition disable-reconciliation-until requeues when the pause expires",
-			resource: &resource.Snapshot{
-				Disable:           true,
-				DisableUntil:      time.Now().Add(time.Minute),
-				ReconcileInterval: &metav1.Duration{Duration: time.Hour},
-			},
-			ready:          &now,
-			minReconcile:   10 * time.Second,
-			expectedResult: time.Minute + time.Second,
-		},
 	}
 
 	for _, tt := range tests {

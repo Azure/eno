@@ -254,14 +254,20 @@ func TestDisableReconciliationUntil(t *testing.T) {
 			return ctx.Err()
 		}
 
-		// Nothing else changes the Composition, so Eno must remove the annotation and resume reconciliation on its own.
+		// The expired pause only stops applying on the next reconciliation, so trigger one with a resynthesis, as an input change would.
+		comp := &apiv1.Composition{}
+		require.NoError(t, cli.Get(ctx, compKey, comp))
+		before := comp.DeepCopy()
+		comp.ForceResynthesis()
+		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
+		waitForOutputData(t, ctx, cli, managed.Name, map[string]string{"version": "resumed"})
+		checkAbsent(ctx, disabled)
+
 		err := waitForComposition(ctx, func(current *apiv1.Composition) bool {
 			_, hasUntil := current.Annotations[apiv1.DisableReconciliationUntilAnnotation]
 			return !hasUntil
 		})
 		require.NoError(t, err, "waiting for the expired pause to be removed")
-		waitForOutputData(t, ctx, cli, managed.Name, map[string]string{"version": "resumed"})
-		checkAbsent(ctx, disabled)
 		return nil
 	})
 

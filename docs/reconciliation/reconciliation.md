@@ -42,7 +42,7 @@ Two annotations pause reconciliation. Paused resources are handled the same way 
 | Annotation | On a resource (synthesizer output) | On a Composition | On a Symphony variation |
 |---|---|---|---|
 | `eno.azure.io/disable-reconciliation: "true"` | Pauses that resource until the annotation is removed. | Pauses all of the Composition's resources until the annotation is removed. A resource can opt out by setting the annotation to `"false"`. | Copied to the Composition. |
-| `eno.azure.io/disable-reconciliation-until: "<timestamp>"` | Pauses that resource until the timestamp. Eno doesn't remove the annotation. | Pauses all of the Composition's resources until the timestamp, then Eno removes the annotation. | Copied to the Composition and pauses until the timestamp. Eno doesn't remove it because the Symphony would restore it. |
+| `eno.azure.io/disable-reconciliation-until: "<timestamp>"` | Pauses that resource until the timestamp. Eno doesn't remove the annotation. | Pauses all of the Composition's resources until the timestamp. Eno removes the annotation once it has expired. | Copied to the Composition and pauses until the timestamp. Eno doesn't remove it because the Symphony would restore it. |
 
 ```yaml
 metadata:
@@ -51,9 +51,9 @@ metadata:
 ```
 
 - The timestamp accepts these formats: `2006-01-02T15:04:05Z` (RFC3339), `2006-01-02 15:04:05`, `2006-01-02 15:04`, and `2006-01-02`. Values without a time zone are UTC, so a date alone means midnight UTC at the start of that day.
-- The pause is evaluated against the current time on every reconciliation, so it ends when the timestamp passes even if the annotation is still present. Resources reconcile again without a resynthesis, and Eno removes an expired Composition annotation afterwards.
+- The pause is evaluated against the current time whenever a resource is reconciled, even if the annotation is still present. Eno doesn't schedule a reconciliation at the timestamp: resources resume on their next reconciliation after it, for example the next resynthesis or `eno.azure.io/reconcile-interval`. Eno removes an expired Composition annotation the next time it reconciles the Composition.
 - An invalid timestamp is logged and doesn't pause reconciliation.
-- Shortening or removing the annotation takes effect on each resource's next reconciliation, at the latest when the original timestamp passes.
+- Shortening or removing the annotation also takes effect on each resource's next reconciliation.
 - The Composition and resource annotations don't override each other: a resource is paused while either applies. `eno.azure.io/disable-reconciliation` is unaffected: it never expires, and `"false"` on a resource doesn't override any `eno.azure.io/disable-reconciliation-until`.
 
 ### Automatic Deletion

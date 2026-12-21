@@ -328,17 +328,14 @@ func ParseDisableReconciliationUntil(val string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("expected one of the formats %q, got %q", disableReconciliationUntilLayouts, val)
 }
 
-// ReconciliationDisabledUntil reports whether the Composition's DisableReconciliationUntilAnnotation pauses reconciliation at the given time, and when that pause ends. An invalid value doesn't pause.
-func (c *Composition) ReconciliationDisabledUntil(now time.Time) (bool, time.Time) {
+// ShouldDisableReconciliation reports whether the Composition's DisableReconciliationUntilAnnotation pauses reconciliation at the given time. An invalid value doesn't pause.
+func (c *Composition) ShouldDisableReconciliation(now time.Time) bool {
 	val, ok := c.Annotations[DisableReconciliationUntilAnnotation]
 	if !ok {
-		return false, time.Time{}
+		return false
 	}
 	until, err := ParseDisableReconciliationUntil(val)
-	if err != nil || !now.Before(until) {
-		return false, time.Time{}
-	}
-	return true, until
+	return err == nil && now.Before(until)
 }
 
 func (c *Composition) ShouldOrphanResources() bool {

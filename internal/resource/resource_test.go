@@ -517,7 +517,6 @@ var newResourceTests = []struct {
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.True(t, r.Disable)
 			assert.True(t, r.Deleted())
-			assert.True(t, futurePause.Equal(r.DisableUntil))
 		},
 	},
 	{
@@ -526,7 +525,6 @@ var newResourceTests = []struct {
 		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.False(t, r.Disable)
-			assert.True(t, r.DisableUntil.IsZero())
 		},
 	},
 	{
@@ -535,7 +533,6 @@ var newResourceTests = []struct {
 		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.True(t, r.Disable)
-			assert.True(t, r.DisableUntil.IsZero())
 		},
 	},
 	{
@@ -543,7 +540,6 @@ var newResourceTests = []struct {
 		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format(time.RFC3339)),
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.True(t, r.Disable)
-			assert.True(t, futurePause.Equal(r.DisableUntil))
 			assert.NotContains(t, r.parsed.GetAnnotations(), "eno.azure.io/disable-reconciliation-until")
 		},
 	},
@@ -552,7 +548,6 @@ var newResourceTests = []struct {
 		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Add(-2*time.Hour).Format(time.RFC3339)),
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.False(t, r.Disable)
-			assert.True(t, r.DisableUntil.IsZero())
 		},
 	},
 	{
@@ -560,7 +555,6 @@ var newResourceTests = []struct {
 		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format("2006-01-02 15:04")),
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.True(t, r.Disable)
-			assert.True(t, futurePause.Truncate(time.Minute).Equal(r.DisableUntil))
 		},
 	},
 	{
@@ -568,16 +562,6 @@ var newResourceTests = []struct {
 		Manifest: `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": "next tuesday"}}}`,
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.False(t, r.Disable)
-			assert.True(t, r.DisableUntil.IsZero())
-		},
-	},
-	{
-		Name:        "resource and composition disable-reconciliation-until requeue at the earlier expiry",
-		Manifest:    fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Add(time.Hour).Format(time.RFC3339)),
-		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Format(time.RFC3339)}}},
-		Assert: func(t *testing.T, r *Snapshot) {
-			assert.True(t, r.Disable)
-			assert.True(t, futurePause.Equal(r.DisableUntil))
 		},
 	},
 }

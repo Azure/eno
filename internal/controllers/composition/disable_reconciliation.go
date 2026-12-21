@@ -12,39 +12,38 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// reconcileDisableReconciliation removes eno.azure.io/disable-reconciliation-until once it has expired.
-// It returns how long until the pause expires, or zero when there is no pending expiry.
-// The reconciler stops honoring an expired pause on its own, so removing the annotation is only cleanup.
-func (c *compositionController) reconcileDisableReconciliation(ctx context.Context, comp *apiv1.Composition, now time.Time) (modified bool, remaining time.Duration, err error) {
+// removeExpiredDisableReconciliation removes eno.azure.io/disable-reconciliation-until once it has expired.
+// The reconciler stops honoring an expired pause on its own, so this is only cleanup and doesn't need to happen exactly at the expiry.
+func (c *compositionController) removeExpiredDisableReconciliation(ctx context.Context, comp *apiv1.Composition, now time.Time) (bool, error) {
 	val, ok := comp.Annotations[apiv1.DisableReconciliationUntilAnnotation]
 	if !ok {
-		return false, 0, nil
+		return false, nil
 	}
 
 	logger := logr.FromContextOrDiscard(ctx)
 	until, err := apiv1.ParseDisableReconciliationUntil(val)
 	if err != nil {
 		logger.Error(err, "invalid eno.azure.io/disable-reconciliation-until - reconciliation is not paused")
-		return false, 0, nil
+		return false, nil
 	}
 	if now.Before(until) {
-		return false, until.Sub(now), nil
+		return false, nil
 	}
 
 	// The Symphony controller would immediately restore an annotation set by its variation, so leave it for the Symphony owner to remove.
 	owned, err := c.symphonySetsDisableReconciliationUntil(ctx, comp)
 	if err != nil || owned {
-		return false, 0, err
+		return false, err
 	}
 
 	before := comp.DeepCopy()
 	delete(comp.Annotations, apiv1.DisableReconciliationUntilAnnotation)
 	// Don't remove a pause that was extended after we read the Composition.
 	if err := c.client.Patch(ctx, comp, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		return false, 0, fmt.Errorf("removing expired eno.azure.io/disable-reconciliation-until: %w", err)
+		return false, fmt.Errorf("removing expired eno.azure.io/disable-reconciliation-until: %w", err)
 	}
 	logger.Info("reconciliation pause expired - removed eno.azure.io/disable-reconciliation-until", "value", val, "disableUntil", until)
-	return true, 0, nil
+	return true, nil
 }
 
 func (c *compositionController) symphonySetsDisableReconciliationUntil(ctx context.Context, comp *apiv1.Composition) (bool, error) {

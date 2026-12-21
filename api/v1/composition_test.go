@@ -506,34 +506,53 @@ func TestGetSynthesisEnvValue(t *testing.T) {
 	}
 }
 
-func TestReconciliationDisabledUntil(t *testing.T) {
+func TestParseDisableReconciliationUntil(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    time.Time
+		wantErr bool
+	}{
+		{value: "2026-12-17T12:30:15Z", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17T14:30:15+02:00", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17 12:30:15", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17 12:30", want: time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)},
+		{value: "2026-12-17", want: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)},
+		{value: "next tuesday", wantErr: true},
+		{value: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			got, err := ParseDisableReconciliationUntil(tt.value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.True(t, tt.want.Equal(got), "want %s, got %s", tt.want, got)
+		})
+	}
+}
+
+func TestShouldDisableReconciliation(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name         string
-		annotations  map[string]string
-		wantDisabled bool
-		wantUntil    time.Time
+		name        string
+		annotations map[string]string
+		want        bool
 	}{
 		{name: "not set"},
-		{name: "RFC3339", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-17T12:00:00Z"}, wantDisabled: true, wantUntil: now.Add(24 * time.Hour)},
-		{name: "RFC3339 with offset", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16T13:00:00+02:00"}},
-		{name: "date and time is UTC", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16 12:00:01"}, wantDisabled: true, wantUntil: now.Add(time.Second)},
-		{name: "date and minutes is UTC", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16 13:00"}, wantDisabled: true, wantUntil: now.Add(time.Hour)},
-		{name: "date only is midnight UTC", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-17"}, wantDisabled: true, wantUntil: now.Add(12 * time.Hour)},
+		{name: "future", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16 12:00:01"}, want: true},
 		{name: "expires exactly at the deadline", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16T12:00:00Z"}},
+		{name: "past", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16"}},
 		{name: "invalid does not pause", annotations: map[string]string{DisableReconciliationUntilAnnotation: "next tuesday"}},
-		{name: "empty does not pause", annotations: map[string]string{DisableReconciliationUntilAnnotation: ""}},
-		{name: "disable-reconciliation alone is not reported", annotations: map[string]string{"eno.azure.io/disable-reconciliation": "true"}},
+		{name: "disable-reconciliation alone is not considered", annotations: map[string]string{"eno.azure.io/disable-reconciliation": "true"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			comp := &Composition{}
 			comp.Annotations = tt.annotations
-
-			disabled, until := comp.ReconciliationDisabledUntil(now)
-			assert.Equal(t, tt.wantDisabled, disabled)
-			assert.True(t, tt.wantUntil.Equal(until), "until: want %s, got %s", tt.wantUntil, until)
+			assert.Equal(t, tt.want, comp.ShouldDisableReconciliation(now))
 		})
 	}
 }
