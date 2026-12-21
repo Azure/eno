@@ -50,7 +50,7 @@ metadata:
     eno.azure.io/disable-reconciliation-until: "2026-12-23T17:00:00Z"
 ```
 
-- The timestamp accepts the same formats as overlaymgr's `skip-ccp-reconcile-until-this-time`: `2006-01-02T15:04:05Z` (RFC3339), `2006-01-02 15:04:05`, `2006-01-02 15:04`, and `2006-01-02`. Values without a time zone are UTC, so a date alone means midnight UTC at the start of that day.
+- The timestamp accepts these formats: `2006-01-02T15:04:05Z` (RFC3339), `2006-01-02 15:04:05`, `2006-01-02 15:04`, and `2006-01-02`. Values without a time zone are UTC, so a date alone means midnight UTC at the start of that day.
 - The pause is evaluated against the current time on every reconciliation, so it ends when the timestamp passes even if the annotation is still present. Resources reconcile again without a resynthesis, and Eno removes an expired Composition annotation afterwards.
 - An invalid timestamp is logged and doesn't pause reconciliation.
 - Shortening or removing the annotation takes effect on each resource's next reconciliation, at the latest when the original timestamp passes.

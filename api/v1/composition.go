@@ -315,7 +315,7 @@ func (c *Composition) ShouldForceResynthesis() bool {
 // DisableReconciliationUntilAnnotation pauses reconciliation until the given timestamp. On a Composition it pauses all of its resources and Eno removes it once the timestamp has passed; on a resource it pauses only that resource.
 const DisableReconciliationUntilAnnotation = "eno.azure.io/disable-reconciliation-until"
 
-// disableReconciliationUntilLayouts matches the formats overlaymgr accepts for skip-ccp-reconcile-until-this-time, so on-call can use the same values for both.
+// disableReconciliationUntilLayouts are the accepted DisableReconciliationUntilAnnotation formats, from most to least precise.
 var disableReconciliationUntilLayouts = []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"}
 
 // ParseDisableReconciliationUntil parses a DisableReconciliationUntilAnnotation value. Values without a time zone are UTC.

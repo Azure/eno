@@ -556,7 +556,7 @@ var newResourceTests = []struct {
 		},
 	},
 	{
-		Name:     "resource disable-reconciliation-until accepts overlaymgr formats",
+		Name:     "resource disable-reconciliation-until accepts timestamps without a time zone",
 		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format("2006-01-02 15:04")),
 		Assert: func(t *testing.T, r *Snapshot) {
 			assert.True(t, r.Disable)
