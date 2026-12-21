@@ -814,6 +814,52 @@ func TestDisableReconciliation(t *testing.T) {
 	})
 }
 
+func TestDisableReconciliationUntil(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	until := time.Now().Add(10 * time.Second).UTC().Truncate(time.Second)
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		output := &krmv1.ResourceList{}
+		output.Items = []*unstructured.Unstructured{{
+			Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata": map[string]any{
+					"name":      "test-obj",
+					"namespace": "default",
+					"annotations": map[string]string{
+						"eno.azure.io/disable-reconciliation-until": until.Format(time.RFC3339),
+					},
+				},
+				"data": map[string]string{"foo": "bar"},
+			},
+		}}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	_, comp := writeGenericComposition(t, upstream)
+	waitForReadiness(t, mgr, comp, nil, nil)
+
+	obj := &corev1.ConfigMap{}
+	obj.SetName("test-obj")
+	obj.SetNamespace("default")
+	require.True(t, time.Now().Before(until), "synthesis finished after the pause expired, so it can't prove the pause held")
+	assert.True(t, errors.IsNotFound(downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj)), "the resource must not be created while paused")
+
+	// Nothing else changes, so the resource must be created once the pause expires.
+	testutil.SomewhatEventually(t, time.Until(until)+15*time.Second, func() bool {
+		return downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj) == nil
+	})
+	assert.False(t, time.Now().Before(until), "the resource was created before the pause expired")
+	assert.Equal(t, "bar", obj.Data["foo"])
+}
+
 func TestUpdateReplace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	corev1.SchemeBuilder.AddToScheme(scheme)

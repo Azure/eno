@@ -165,27 +165,23 @@ func TestSymphonyLifecycle(t *testing.T) {
 	require.NoError(t, w.Do(ctx))
 }
 
-func TestDisableReconciliationExpiry(t *testing.T) {
+func TestDisableReconciliationUntil(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
-	const (
-		disableKey = "eno.azure.io/disable-reconciliation"
-		untilKey   = "eno.azure.io/disable-reconciliation-until"
-		triggerKey = "e2e.eno.azure.io/check-expiry"
-	)
+	const disableKey = "eno.azure.io/disable-reconciliation"
 	cli := fw.NewClient(t)
 	managed := &corev1.ConfigMap{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-		ObjectMeta: metav1.ObjectMeta{Name: fw.UniqueName("expiry-managed"), Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: fw.UniqueName("until-managed"), Namespace: "default"},
 		Data:       map[string]string{"version": "initial"},
 	}
 	disabled := managed.DeepCopy()
-	disabled.Name = fw.UniqueName("expiry-disabled")
+	disabled.Name = fw.UniqueName("until-disabled")
 	disabled.Annotations = map[string]string{disableKey: "true"}
-	synth := fw.NewMinimalSynthesizer(fw.UniqueName("expiry-synth"), fw.WithCommand(fw.ToCommand(managed, disabled)))
-	sym := fw.NewSymphony(fw.UniqueName("expiry-sym"), "default", synth.Name)
+	synth := fw.NewMinimalSynthesizer(fw.UniqueName("until-synth"), fw.WithCommand(fw.ToCommand(managed, disabled)))
+	sym := fw.NewSymphony(fw.UniqueName("until-sym"), "default", synth.Name)
 	var compKey client.ObjectKey
 	var deadline time.Time
 
@@ -207,7 +203,7 @@ func TestDisableReconciliationExpiry(t *testing.T) {
 
 	createSynth := fw.CreateStep(t, "createSynthesizer", cli, synth)
 	createSymphony := fw.CreateStep(t, "createSymphony", cli, sym)
-	disable := flow.Func("disableComposition", func(ctx context.Context) error {
+	pause := flow.Func("pauseComposition", func(ctx context.Context) error {
 		fw.WaitForSymphonyReady(t, ctx, cli, client.ObjectKeyFromObject(sym), 3*time.Minute)
 		waitForOutputData(t, ctx, cli, managed.Name, managed.Data)
 		checkAbsent(ctx, disabled)
@@ -222,76 +218,49 @@ func TestDisableReconciliationExpiry(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, compKey.Name)
+
 		comp := &apiv1.Composition{}
 		require.NoError(t, cli.Get(ctx, compKey, comp))
 		before := comp.DeepCopy()
-		metav1.SetMetaDataAnnotation(&comp.ObjectMeta, disableKey, "true")
+		deadline = time.Now().UTC().Add(2 * time.Minute).Truncate(time.Second)
+		metav1.SetMetaDataAnnotation(&comp.ObjectMeta, apiv1.DisableReconciliationUntilAnnotation, deadline.Format(time.RFC3339))
 		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
-		return waitForComposition(ctx, func(current *apiv1.Composition) bool {
-			status := current.Status.DisableReconciliation
-			return status != nil && status.Disabled && status.DisableUntil != nil && current.Annotations[untilKey] != ""
-		})
+		return nil
 	})
 
-	verifyDisabled := flow.Func("verifyDisabledDuringResynthesis", func(ctx context.Context) error {
-		fw.Cleanup(t, ctx, cli, managed.DeepCopy())
-		comp := &apiv1.Composition{}
-		require.NoError(t, cli.Get(ctx, compKey, comp))
-		previous := comp.Status.GetCurrentSynthesisUUID()
-		before := comp.DeepCopy()
-		comp.ForceResynthesis()
-		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
-		err := waitForComposition(ctx, func(current *apiv1.Composition) bool {
-			syn := current.Status.CurrentSynthesis
-			return syn != nil && syn.UUID != previous && syn.Ready != nil
-		})
-		require.NoError(t, err, "waiting for a new synthesis while reconciliation is disabled")
-		checkAbsent(ctx, managed)
+	verifyPaused := flow.Func("verifyPausedDuringResynthesis", func(ctx context.Context) error {
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(synth), synth))
+		generation := synth.Generation
+		synth.Spec.Command = fw.ToCommand(&corev1.ConfigMap{
+			TypeMeta:   managed.TypeMeta,
+			ObjectMeta: managed.ObjectMeta,
+			Data:       map[string]string{"version": "resumed"},
+		}, disabled)
+		require.NoError(t, cli.Update(ctx, synth))
+		fw.WaitForCompositionResynthesized(t, ctx, cli, compKey, generation, time.Minute)
+		require.True(t, time.Now().Before(deadline), "resynthesis finished after the pause expired, so it can't prove the pause held")
+
+		current := &corev1.ConfigMap{}
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(managed), current))
+		require.Equal(t, managed.Data, current.Data, "the pause must hold back the resynthesized output")
 		checkAbsent(ctx, disabled)
 		return nil
 	})
 
-	setExpiry := flow.Func("setShortExpiry", func(ctx context.Context) error {
-		comp := &apiv1.Composition{}
-		require.NoError(t, cli.Get(ctx, compKey, comp))
-		before := comp.DeepCopy()
-		deadline = time.Now().UTC().Add(30 * time.Second).Truncate(time.Second)
-		comp.Annotations[untilKey] = deadline.Format(time.RFC3339)
-		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
-		return waitForComposition(ctx, func(current *apiv1.Composition) bool {
-			status := current.Status.DisableReconciliation
-			return current.Annotations[disableKey] == "true" && current.Annotations[untilKey] == deadline.Format(time.RFC3339) && status != nil && status.Disabled && status.DisableUntil != nil && status.DisableUntil.Time.Equal(deadline)
-		})
-	})
-
-	verifyExpiry := flow.Func("verifyExpiryOnNextReconcile", func(ctx context.Context) error {
+	verifyResumed := flow.Func("verifyResumedAfterExpiry", func(ctx context.Context) error {
 		select {
 		case <-time.After(time.Until(deadline)):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 
-		// Wake the Symphony controller without changing either disable annotation.
-		comp := &apiv1.Composition{}
-		require.NoError(t, cli.Get(ctx, compKey, comp))
-		before := comp.DeepCopy()
-		metav1.SetMetaDataAnnotation(&comp.ObjectMeta, triggerKey, "true")
-		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
-		return waitForComposition(ctx, func(current *apiv1.Composition) bool {
-			_, hasDisable := current.Annotations[disableKey]
-			_, hasUntil := current.Annotations[untilKey]
-			return !hasDisable && !hasUntil && current.Status.DisableReconciliation == nil && current.Annotations[triggerKey] == "true"
+		// Nothing else changes the Composition, so Eno must remove the annotation and resume reconciliation on its own.
+		err := waitForComposition(ctx, func(current *apiv1.Composition) bool {
+			_, hasUntil := current.Annotations[apiv1.DisableReconciliationUntilAnnotation]
+			return !hasUntil
 		})
-	})
-
-	verifyResumed := flow.Func("verifyOnlyManagedConfigMapResumes", func(ctx context.Context) error {
-		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(synth), synth))
-		generation := synth.Generation
-		managed.Data["version"] = "resumed"
-		synth.Spec.Command = fw.ToCommand(managed, disabled)
-		require.NoError(t, cli.Update(ctx, synth))
-		fw.WaitForCompositionResynthesized(t, ctx, cli, compKey, generation, 3*time.Minute)
-		waitForOutputData(t, ctx, cli, managed.Name, managed.Data)
+		require.NoError(t, err, "waiting for the expired pause to be removed")
+		waitForOutputData(t, ctx, cli, managed.Name, map[string]string{"version": "resumed"})
 		checkAbsent(ctx, disabled)
 		return nil
 	})
@@ -300,11 +269,9 @@ func TestDisableReconciliationExpiry(t *testing.T) {
 	w := new(flow.Workflow)
 	w.Add(
 		flow.Step(createSymphony).DependsOn(createSynth),
-		flow.Step(disable).DependsOn(createSymphony),
-		flow.Step(verifyDisabled).DependsOn(disable),
-		flow.Step(setExpiry).DependsOn(verifyDisabled),
-		flow.Step(verifyExpiry).DependsOn(setExpiry),
-		flow.Step(verifyResumed).DependsOn(verifyExpiry),
+		flow.Step(pause).DependsOn(createSymphony),
+		flow.Step(verifyPaused).DependsOn(pause),
+		flow.Step(verifyResumed).DependsOn(verifyPaused),
 		flow.Step(cleanup).DependsOn(verifyResumed),
 	)
 	require.NoError(t, w.Do(ctx))

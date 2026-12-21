@@ -35,23 +35,26 @@ metadata:
     eno.azure.io/disable-reconciliation: "true"
 ```
 
-### Pausing a Composition
+### Pausing Reconciliation
 
-Setting `eno.azure.io/disable-reconciliation: "true"` on a Composition pauses reconciliation of all its resources. For Compositions owned by a Symphony, a pause set directly on the Composition (not through the Symphony variation) is temporary:
+Two annotations pause reconciliation. Paused resources are handled the same way by both, and a resource is paused if either one applies.
+
+| Annotation | On a resource (synthesizer output) | On a Composition | On a Symphony variation |
+|---|---|---|---|
+| `eno.azure.io/disable-reconciliation: "true"` | Pauses that resource until the annotation is removed. | Pauses all of the Composition's resources until the annotation is removed. A resource can opt out by setting the annotation to `"false"`. | Copied to the Composition. |
+| `eno.azure.io/disable-reconciliation-until: "<timestamp>"` | Pauses that resource until the timestamp. Eno doesn't remove the annotation. | Pauses all of the Composition's resources until the timestamp, then Eno removes the annotation. | Copied to the Composition and pauses until the timestamp. Eno doesn't remove it because the Symphony would restore it. |
 
 ```yaml
 metadata:
   annotations:
-    eno.azure.io/disable-reconciliation: "true"
-    # Optional: when the pause ends (RFC3339). Defaults to 7 days after Eno first observes the pause.
     eno.azure.io/disable-reconciliation-until: "2026-12-23T17:00:00Z"
 ```
 
-- Set both annotations in a single command so the expiry isn't removed before the pause is observed.
-- When the expiry passes, Eno removes both annotations. Resources reconcile again on their next reconciliation (for example, the next resynthesis or `eno.azure.io/reconcile-interval`); expiry does not force a resynthesis.
-- An invalid expiry leaves both annotations unchanged. Eno logs an error and keeps reconciliation paused until you correct the timestamp or remove the pause. Expiries more than 7 days away are honored but logged as a warning.
-- The pause is reported in `status.disableReconciliation` (`disabled`, `disableReconciliationFirstObservedTime`, `disableUntil`). If the expiry is invalid, `disableUntil` is omitted.
-- Pauses set through the Symphony variation, and `eno.azure.io/disable-reconciliation` on individual resources, are permanent and unaffected.
+- The timestamp accepts the same formats as overlaymgr's `skip-ccp-reconcile-until-this-time`: `2006-01-02T15:04:05Z` (RFC3339), `2006-01-02 15:04:05`, `2006-01-02 15:04`, and `2006-01-02`. Values without a time zone are UTC, so a date alone means midnight UTC at the start of that day.
+- The pause is evaluated against the current time on every reconciliation, so it ends when the timestamp passes even if the annotation is still present. Resources reconcile again without a resynthesis, and Eno removes an expired Composition annotation afterwards.
+- An invalid timestamp is logged and doesn't pause reconciliation.
+- Shortening or removing the annotation takes effect on each resource's next reconciliation, at the latest when the original timestamp passes.
+- The Composition and resource annotations don't override each other: a resource is paused while either applies. `eno.azure.io/disable-reconciliation` is unaffected: it never expires, and `"false"` on a resource doesn't override any `eno.azure.io/disable-reconciliation-until`.
 
 ### Automatic Deletion
 

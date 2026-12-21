@@ -510,7 +510,79 @@ var newResourceTests = []struct {
 			}, r.Labels)
 		},
 	},
+	{
+		Name:        "composition disable-reconciliation-until pauses until it expires",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo"}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.True(t, r.Deleted())
+			assert.True(t, futurePause.Equal(r.DisableUntil))
+		},
+	},
+	{
+		Name:        "expired composition disable-reconciliation-until does not pause",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo"}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Disable)
+			assert.True(t, r.DisableUntil.IsZero())
+		},
+	},
+	{
+		Name:        "disable-reconciliation still applies while disable-reconciliation-until is expired",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation": "true"}}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.True(t, r.DisableUntil.IsZero())
+		},
+	},
+	{
+		Name:     "resource disable-reconciliation-until pauses until it expires",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format(time.RFC3339)),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.True(t, futurePause.Equal(r.DisableUntil))
+			assert.NotContains(t, r.parsed.GetAnnotations(), "eno.azure.io/disable-reconciliation-until")
+		},
+	},
+	{
+		Name:     "expired resource disable-reconciliation-until does not pause",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Add(-2*time.Hour).Format(time.RFC3339)),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Disable)
+			assert.True(t, r.DisableUntil.IsZero())
+		},
+	},
+	{
+		Name:     "resource disable-reconciliation-until accepts overlaymgr formats",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format("2006-01-02 15:04")),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.True(t, futurePause.Truncate(time.Minute).Equal(r.DisableUntil))
+		},
+	},
+	{
+		Name:     "invalid resource disable-reconciliation-until is ignored",
+		Manifest: `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": "next tuesday"}}}`,
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Disable)
+			assert.True(t, r.DisableUntil.IsZero())
+		},
+	},
+	{
+		Name:        "resource and composition disable-reconciliation-until requeue at the earlier expiry",
+		Manifest:    fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Add(time.Hour).Format(time.RFC3339)),
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.True(t, futurePause.Equal(r.DisableUntil))
+		},
+	},
 }
+
+var futurePause = time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 
 func TestNewResource(t *testing.T) {
 	ctx := context.Background()

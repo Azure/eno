@@ -3,6 +3,7 @@ package v1
 import (
 	"fmt"
 	"strconv"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -88,20 +89,6 @@ type CompositionStatus struct {
 
 	// Set when composition is blocked by dependency constraints. Cleared when unblock
 	DependencyStatus *DependencyStatus `json:"dependencyStatus,omitempty"`
-
-	// DisableReconciliation records a Composition-level pause, not pauses on individual resources. Cleared when reconciliation resumes.
-	DisableReconciliation *DisableReconciliationStatus `json:"disableReconciliation,omitempty"`
-}
-
-type DisableReconciliationStatus struct {
-	// Disabled is true while reconciliation is paused for the Composition.
-	Disabled bool `json:"disabled"`
-
-	// DisableReconciliationFirstObservedTime is when Eno first observed the current pause.
-	DisableReconciliationFirstObservedTime metav1.Time `json:"disableReconciliationFirstObservedTime"`
-
-	// DisableUntil is when reconciliation resumes automatically. Omitted for indefinite pauses.
-	DisableUntil *metav1.Time `json:"disableUntil,omitempty"`
 }
 
 // DependencyStatus holds the information regarding the composition's dependencies.
@@ -323,6 +310,35 @@ func (c *Composition) ForceResynthesis() {
 func (c *Composition) ShouldForceResynthesis() bool {
 	val, ok := c.GetAnnotations()[forceResynthesisAnnotation]
 	return ok && val == c.Status.getLatestSynthesisUUID()
+}
+
+// DisableReconciliationUntilAnnotation pauses reconciliation until the given timestamp. On a Composition it pauses all of its resources and Eno removes it once the timestamp has passed; on a resource it pauses only that resource.
+const DisableReconciliationUntilAnnotation = "eno.azure.io/disable-reconciliation-until"
+
+// disableReconciliationUntilLayouts matches the formats overlaymgr accepts for skip-ccp-reconcile-until-this-time, so on-call can use the same values for both.
+var disableReconciliationUntilLayouts = []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"}
+
+// ParseDisableReconciliationUntil parses a DisableReconciliationUntilAnnotation value. Values without a time zone are UTC.
+func ParseDisableReconciliationUntil(val string) (time.Time, error) {
+	for _, layout := range disableReconciliationUntilLayouts {
+		if until, err := time.Parse(layout, val); err == nil {
+			return until, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("expected one of the formats %q, got %q", disableReconciliationUntilLayouts, val)
+}
+
+// ReconciliationDisabledUntil reports whether the Composition's DisableReconciliationUntilAnnotation pauses reconciliation at the given time, and when that pause ends. An invalid value doesn't pause.
+func (c *Composition) ReconciliationDisabledUntil(now time.Time) (bool, time.Time) {
+	val, ok := c.Annotations[DisableReconciliationUntilAnnotation]
+	if !ok {
+		return false, time.Time{}
+	}
+	until, err := ParseDisableReconciliationUntil(val)
+	if err != nil || !now.Before(until) {
+		return false, time.Time{}
+	}
+	return true, until
 }
 
 func (c *Composition) ShouldOrphanResources() bool {

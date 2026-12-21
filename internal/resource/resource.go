@@ -339,6 +339,24 @@ func (r *Resource) SnapshotWithOverrides(ctx context.Context, comp *apiv1.Compos
 
 	const disableKey = "eno.azure.io/disable-reconciliation"
 	snap.Disable = cascadeAnnotation(comp, copy, disableKey) == "true"
+	now := time.Now()
+	pauseUntil := func(until time.Time) {
+		snap.Disable = true
+		if snap.DisableUntil.IsZero() || until.Before(snap.DisableUntil) {
+			snap.DisableUntil = until
+		}
+	}
+	if paused, until := comp.ReconciliationDisabledUntil(now); paused {
+		pauseUntil(until)
+	}
+	if str, ok := copy.GetAnnotations()[apiv1.DisableReconciliationUntilAnnotation]; ok {
+		until, err := apiv1.ParseDisableReconciliationUntil(str)
+		if err != nil {
+			logr.FromContextOrDiscard(ctx).V(0).Info("invalid eno.azure.io/disable-reconciliation-until on resource - ignoring", "error", err.Error())
+		} else if now.Before(until) {
+			pauseUntil(until)
+		}
+	}
 
 	const disableUpdatesKey = "eno.azure.io/disable-updates"
 	snap.DisableUpdates = cascadeAnnotation(comp, copy, disableUpdatesKey) == "true"
@@ -378,6 +396,7 @@ type Snapshot struct {
 	ReconcileInterval           *metav1.Duration
 	UseDefaultReconcileInterval bool
 	Disable                     bool
+	DisableUntil                time.Time // earliest end of an eno.azure.io/disable-reconciliation-until pause that applies, if any
 	DisableUpdates              bool
 	Replace                     bool
 	Orphan                      bool
