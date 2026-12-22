@@ -470,3 +470,55 @@ func TestMarkResourceAsDeleted(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldDeferDeletion(t *testing.T) {
+	existing := &unstructured.Unstructured{Object: map[string]any{}}
+	pausedTombstone := func() *resource.Snapshot {
+		snap := newTombstoneSnapshot(t, false)
+		snap.Paused = true
+		return snap
+	}
+
+	tests := []struct {
+		name     string
+		snap     *resource.Snapshot
+		current  *unstructured.Unstructured
+		expected bool
+	}{
+		{
+			name:    "no snapshot",
+			current: existing,
+		},
+		{
+			name:     "paused deletion of an existing object is deferred",
+			snap:     pausedTombstone(),
+			current:  existing,
+			expected: true,
+		},
+		{
+			name: "paused deletion of an object that is already gone is not deferred",
+			snap: pausedTombstone(),
+		},
+		{
+			name:    "deletion without a pause is not deferred",
+			snap:    newTombstoneSnapshot(t, false),
+			current: existing,
+		},
+		{
+			name:    "paused resource that isn't being deleted is not deferred",
+			snap:    &resource.Snapshot{Resource: &resource.Resource{}, Paused: true},
+			current: existing,
+		},
+		{
+			name:    "paused and permanently disabled resource keeps disable-reconciliation behavior",
+			snap:    &resource.Snapshot{Resource: &resource.Resource{}, Paused: true, Disable: true},
+			current: existing,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, shouldDeferDeletion(tt.snap, tt.current))
+		})
+	}
+}

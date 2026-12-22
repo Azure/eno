@@ -990,6 +990,64 @@ func TestDisableReconciliationUntilCompositionDeletion(t *testing.T) {
 	})
 }
 
+// TestDisableReconciliationUntilWithPermanentDisable proves that adding eno.azure.io/disable-reconciliation-until to a permanently disabled resource doesn't block later readiness groups.
+func TestDisableReconciliationUntilWithPermanentDisable(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		first := map[string]string{"eno.azure.io/readiness-group": "1"}
+		version := "initial"
+		if s.Spec.Image == "paused" {
+			first["eno.azure.io/disable-reconciliation"] = "true"
+			first["eno.azure.io/disable-reconciliation-until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			version = "updated"
+		}
+		output := &krmv1.ResourceList{}
+		output.Items = []*unstructured.Unstructured{
+			{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "first", "namespace": "default", "annotations": first},
+			}},
+			{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "second", "namespace": "default", "annotations": map[string]string{"eno.azure.io/readiness-group": "2"}},
+				"data":       map[string]string{"version": version},
+			}},
+		}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	syn, comp := writeGenericComposition(t, upstream)
+	waitForReadiness(t, mgr, comp, syn, nil)
+
+	second := &corev1.ConfigMap{}
+	second.SetName("second")
+	second.SetNamespace("default")
+	require.NoError(t, downstream.Get(ctx, client.ObjectKeyFromObject(second), second))
+	require.Equal(t, "initial", second.Data["version"])
+
+	// Permanently disable and temporarily pause the first resource in a new synthesis: the second resource must still be updated.
+	require.NoError(t, retry.RetryOnConflict(testutil.Backoff, func() error {
+		if err := upstream.Get(ctx, client.ObjectKeyFromObject(syn), syn); err != nil {
+			return err
+		}
+		syn.Spec.Image = "paused"
+		return upstream.Update(ctx, syn)
+	}))
+	testutil.Eventually(t, func() bool {
+		return downstream.Get(ctx, client.ObjectKeyFromObject(second), second) == nil && second.Data["version"] == "updated"
+	})
+	waitForReadiness(t, mgr, comp, syn, nil)
+}
+
 func TestUpdateReplace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	corev1.SchemeBuilder.AddToScheme(scheme)
