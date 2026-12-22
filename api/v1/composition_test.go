@@ -2,6 +2,7 @@ package v1
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -501,6 +502,57 @@ func TestGetSynthesisEnvValue(t *testing.T) {
 
 			result := getSynthesisEnvValue(spec, tt.key)
 			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestParseDisableReconciliationUntil(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    time.Time
+		wantErr bool
+	}{
+		{value: "2026-12-17T12:30:15Z", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17T14:30:15+02:00", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17 12:30:15", want: time.Date(2026, 12, 17, 12, 30, 15, 0, time.UTC)},
+		{value: "2026-12-17 12:30", want: time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)},
+		{value: "2026-12-17", want: time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)},
+		{value: "next tuesday", wantErr: true},
+		{value: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			got, err := ParseDisableReconciliationUntil(tt.value)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.True(t, tt.want.Equal(got), "want %s, got %s", tt.want, got)
+		})
+	}
+}
+
+func TestShouldDisableReconciliation(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		want        bool
+	}{
+		{name: "not set"},
+		{name: "future", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16 12:00:01"}, want: true},
+		{name: "expires exactly at the deadline", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16T12:00:00Z"}},
+		{name: "past", annotations: map[string]string{DisableReconciliationUntilAnnotation: "2026-12-16"}},
+		{name: "invalid does not pause", annotations: map[string]string{DisableReconciliationUntilAnnotation: "next tuesday"}},
+		{name: "disable-reconciliation alone is not considered", annotations: map[string]string{"eno.azure.io/disable-reconciliation": "true"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			comp := &Composition{}
+			comp.Annotations = tt.annotations
+			assert.Equal(t, tt.want, comp.ShouldDisableReconciliation(now))
 		})
 	}
 }
