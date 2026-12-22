@@ -125,6 +125,9 @@ func New(mgr ctrl.Manager, opts Options) error {
 		Complete(c)
 }
 
+// errStatusNotLoaded makes Reconcile return without writing status, so Visit can requeue the resource.
+var errStatusNotLoaded = goerrors.New("resource status not loaded yet")
+
 func (c *Controller) Reconcile(ctx context.Context, req resource.Request) (ctrl.Result, error) {
 	reconciliationsInFlight.Inc()
 	defer reconciliationsInFlight.Dec()
@@ -175,6 +178,10 @@ func (c *Controller) Reconcile(ctx context.Context, req resource.Request) (ctrl.
 	// Everything above only reads in-memory caches, so one line right before the first downstream apiserver call is enough to locate where a reconcile stopped.
 	logger.Info("retrieved resource from cache", "previousSynthesisUUID", previousSynthesisUUID, "hasPrevious", prev != nil)
 	snap, current, ready, modified, err := c.reconcileResource(ctx, comp, prev, resource)
+	if goerrors.Is(err, errStatusNotLoaded) {
+		logger.Info("resource status not loaded yet, waiting for the cache to requeue it")
+		return ctrl.Result{}, nil
+	}
 	failingOpen := c.shouldFailOpen(snap, resource)
 	if failingOpen {
 		if err != nil {
@@ -231,6 +238,17 @@ func (c *Controller) reconcileResource(ctx context.Context, comp *apiv1.Composit
 	}
 
 	status := resource.State()
+	if snap.UpdateOnlyOnSynthesis {
+		if status == nil {
+			// The cache holds this synthesis but not its stored status yet, so a reconciler restart cannot be told
+			// apart from a new synthesis. Visit requeues the resource once the status is loaded.
+			return snap, current, nil, false, errStatusNotLoaded
+		}
+		if status.Reconciled {
+			// Like Helm: once this synthesis is applied, keep later live changes until the next synthesis
+			snap.DisableUpdates = true
+		}
+	}
 	if snap.Deleted() {
 		// The desired state is deletion. Normal object readiness expressions should no longer apply
 		if status != nil {
