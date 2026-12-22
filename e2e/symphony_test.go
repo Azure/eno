@@ -234,7 +234,7 @@ func TestDisableReconciliationUntil(t *testing.T) {
 		synth.Spec.Command = fw.ToCommand(&corev1.ConfigMap{
 			TypeMeta:   managed.TypeMeta,
 			ObjectMeta: managed.ObjectMeta,
-			Data:       map[string]string{"version": "resumed"},
+			Data:       map[string]string{"version": "updated-while-paused"},
 		}, disabled)
 		require.NoError(t, cli.Update(ctx, synth))
 		fw.WaitForCompositionResynthesized(t, ctx, cli, compKey, generation, time.Minute)
@@ -254,13 +254,16 @@ func TestDisableReconciliationUntil(t *testing.T) {
 			return ctx.Err()
 		}
 
-		// The expired pause only stops applying on the next reconciliation, so trigger one with a resynthesis, as an input change would.
-		comp := &apiv1.Composition{}
-		require.NoError(t, cli.Get(ctx, compKey, comp))
-		before := comp.DeepCopy()
-		comp.ForceResynthesis()
-		require.NoError(t, cli.Patch(ctx, comp, client.MergeFrom(before)))
-		waitForOutputData(t, ctx, cli, managed.Name, map[string]string{"version": "resumed"})
+		// The expired pause only stops applying on the next reconciliation, so trigger one with a synthesizer change, as an input change would.
+		// The output must differ from the synthesis made during the pause: with SSA disabled, Eno patches only the difference from the previous synthesis.
+		require.NoError(t, cli.Get(ctx, client.ObjectKeyFromObject(synth), synth))
+		synth.Spec.Command = fw.ToCommand(&corev1.ConfigMap{
+			TypeMeta:   managed.TypeMeta,
+			ObjectMeta: managed.ObjectMeta,
+			Data:       map[string]string{"version": "after-pause"},
+		}, disabled)
+		require.NoError(t, cli.Update(ctx, synth))
+		waitForOutputData(t, ctx, cli, managed.Name, map[string]string{"version": "after-pause"})
 		checkAbsent(ctx, disabled)
 
 		err := waitForComposition(ctx, func(current *apiv1.Composition) bool {
