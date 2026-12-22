@@ -37,7 +37,7 @@ metadata:
 
 ### Pausing Reconciliation
 
-Two annotations pause reconciliation. Paused resources are handled the same way by both, and a resource is paused if either one applies.
+Two annotations pause reconciliation. While paused, Eno doesn't create, update, or delete the resource, and a resource is paused if either annotation applies.
 
 | Annotation | On a resource (synthesizer output) | On a Composition | On a Symphony variation |
 |---|---|---|---|
@@ -54,6 +54,8 @@ metadata:
 - The pause is evaluated against the current time whenever a resource is reconciled, even if the annotation is still present. Eno doesn't schedule a reconciliation at the timestamp: resources resume on their next reconciliation after it, for example the next resynthesis or `eno.azure.io/reconcile-interval`. Eno removes an expired Composition annotation the next time it reconciles the Composition.
 - An invalid timestamp is logged and doesn't pause reconciliation.
 - Shortening or removing the annotation also takes effect on each resource's next reconciliation.
+- Deletions are deferred, not skipped: a resource removed by a synthesis during the pause is deleted once the pause has expired. `eno.azure.io/disable-reconciliation` instead treats a removed resource as already deleted, which leaves it in the cluster.
+- The pause doesn't apply while the Composition is being deleted, so deleting a Composition still deletes its resources.
 - The Composition and resource annotations don't override each other: a resource is paused while either applies. `eno.azure.io/disable-reconciliation` is unaffected: it never expires, and `"false"` on a resource doesn't override any `eno.azure.io/disable-reconciliation-until`.
 
 ### Automatic Deletion
