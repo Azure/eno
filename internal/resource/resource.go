@@ -343,6 +343,9 @@ func (r *Resource) SnapshotWithOverrides(ctx context.Context, comp *apiv1.Compos
 	const disableUpdatesKey = "eno.azure.io/disable-updates"
 	snap.DisableUpdates = cascadeAnnotation(comp, copy, disableUpdatesKey) == "true"
 
+	const updateOnlyOnSynthesisKey = "eno.azure.io/update-only-on-synthesis"
+	snap.UpdateOnlyOnSynthesis = cascadeAnnotation(comp, copy, updateOnlyOnSynthesisKey) == "true"
+
 	const replaceKey = "eno.azure.io/replace"
 	snap.Replace = cascadeAnnotation(comp, copy, replaceKey) == "true"
 
@@ -379,6 +382,7 @@ type Snapshot struct {
 	UseDefaultReconcileInterval bool
 	Disable                     bool
 	DisableUpdates              bool
+	UpdateOnlyOnSynthesis       bool
 	Replace                     bool
 	Orphan                      bool
 	ForegroundDeletion          bool

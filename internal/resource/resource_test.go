@@ -73,6 +73,19 @@ var newResourceTests = []struct {
 		},
 	},
 	{
+		Name: "update only on synthesis from composition",
+		Manifest: `{
+			"apiVersion": "v1",
+			"kind": "ConfigMap",
+			"metadata": {"name": "foo"}
+		}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"eno.azure.io/update-only-on-synthesis": "true"}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.UpdateOnlyOnSynthesis)
+			assert.False(t, r.DisableUpdates)
+		},
+	},
+	{
 		Name: "reconcile interval override",
 		Manifest: `{
 			"apiVersion": "apps/v1",
