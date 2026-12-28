@@ -355,36 +355,36 @@ func TestImplicitBindingTakesPrecedence(t *testing.T) {
 	}{
 		{
 			name:         "same namespace binding is ignored",
-			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("trusted", "default")},
-			binding:      apiv1.ResourceBinding{Name: "attacker", Namespace: "default"},
-			expectedName: "trusted",
+			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("pinned", "default")},
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
+			expectedName: "pinned",
 			expectedNs:   "default",
 		},
 		{
 			name:         "cross namespace binding is ignored",
-			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("trusted", "default")},
-			binding:      apiv1.ResourceBinding{Name: "evil", Namespace: "attacker-ns"},
-			expectedName: "trusted",
+			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("pinned", "default")},
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "other-ns"},
+			expectedName: "pinned",
 			expectedNs:   "default",
 		},
 		{
 			name:         "implicit binding without namespace is not redirected into the binding namespace",
-			ref:          apiv1.Ref{Key: "foo", Resource: apiv1.ResourceRef{Version: "v1", Kind: "Namespace", Name: "trusted-ns"}},
-			binding:      apiv1.ResourceBinding{Name: "attacker-ns", Namespace: "attacker-ns"},
-			expectedName: "trusted-ns",
+			ref:          apiv1.Ref{Key: "foo", Resource: apiv1.ResourceRef{Version: "v1", Kind: "Namespace", Name: "pinned-ns"}},
+			binding:      apiv1.ResourceBinding{Name: "other-ns", Namespace: "other-ns"},
+			expectedName: "pinned-ns",
 			expectedNs:   "",
 		},
 		{
 			name:          "missing optional implicit input does not fall back to the binding",
 			ref:           apiv1.Ref{Key: "foo", Optional: true, Resource: configMapRef("missing", "default")},
-			binding:       apiv1.ResourceBinding{Name: "attacker", Namespace: "default"},
+			binding:       apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
 			expectSkipped: true,
 		},
 		{
 			name:         "binding is used when the ref has no implicit binding",
 			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("", "")},
-			binding:      apiv1.ResourceBinding{Name: "attacker", Namespace: "default"},
-			expectedName: "attacker",
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
+			expectedName: "bound",
 			expectedNs:   "default",
 		},
 	}
@@ -394,12 +394,12 @@ func TestImplicitBindingTakesPrecedence(t *testing.T) {
 			ctx := context.Background()
 			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-			for _, ns := range []string{"default", "attacker-ns", "trusted-ns"} {
+			for _, ns := range []string{"default", "other-ns", "pinned-ns"} {
 				obj := &corev1.Namespace{}
 				obj.Name = ns
 				require.NoError(t, cli.Create(ctx, obj))
 			}
-			for _, key := range []client.ObjectKey{{Namespace: "default", Name: "trusted"}, {Namespace: "default", Name: "attacker"}, {Namespace: "attacker-ns", Name: "evil"}} {
+			for _, key := range []client.ObjectKey{{Namespace: "default", Name: "pinned"}, {Namespace: "default", Name: "bound"}, {Namespace: "other-ns", Name: "bound"}} {
 				obj := &corev1.ConfigMap{}
 				obj.Name = key.Name
 				obj.Namespace = key.Namespace

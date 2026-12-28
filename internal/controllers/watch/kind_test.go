@@ -165,7 +165,7 @@ func TestFindRefKey(t *testing.T) {
 	}
 	implicitSynth := &apiv1.Synthesizer{Spec: apiv1.SynthesizerSpec{Refs: []apiv1.Ref{{
 		Key:      "foo",
-		Resource: apiv1.ResourceRef{Version: "v1", Kind: "ConfigMap", Name: "trusted", Namespace: "default"},
+		Resource: apiv1.ResourceRef{Version: "v1", Kind: "ConfigMap", Name: "pinned", Namespace: "default"},
 	}}}}
 	bindingSynth := &apiv1.Synthesizer{Spec: apiv1.SynthesizerSpec{Refs: []apiv1.Ref{{
 		Key:      "foo",
@@ -173,7 +173,7 @@ func TestFindRefKey(t *testing.T) {
 	}}}}
 	comp := &apiv1.Composition{Spec: apiv1.CompositionSpec{Bindings: []apiv1.Binding{{
 		Key:      "foo",
-		Resource: apiv1.ResourceBinding{Name: "attacker", Namespace: "attacker-ns"},
+		Resource: apiv1.ResourceBinding{Name: "bound", Namespace: "other-ns"},
 	}}}}
 
 	tests := []struct {
@@ -185,19 +185,19 @@ func TestFindRefKey(t *testing.T) {
 		{
 			name:     "implicit binding ignores the conflicting binding's resource",
 			synth:    implicitSynth,
-			meta:     configMapMeta("attacker", "attacker-ns"),
+			meta:     configMapMeta("bound", "other-ns"),
 			expected: "",
 		},
 		{
 			name:     "implicit binding matches its own resource",
 			synth:    implicitSynth,
-			meta:     configMapMeta("trusted", "default"),
+			meta:     configMapMeta("pinned", "default"),
 			expected: "foo",
 		},
 		{
 			name:     "binding matches when the ref has no implicit binding",
 			synth:    bindingSynth,
-			meta:     configMapMeta("attacker", "attacker-ns"),
+			meta:     configMapMeta("bound", "other-ns"),
 			expected: "foo",
 		},
 	}
