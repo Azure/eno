@@ -291,7 +291,7 @@ func findRefKey(comp *apiv1.Composition, synth *apiv1.Synthesizer, meta *metav1.
 	for _, ref := range synth.Spec.Refs {
 		gvk := meta.GetObjectKind().GroupVersionKind()
 		matchesGVK := ref.Resource.Group == gvk.Group && ref.Resource.Version == gvk.Version && ref.Resource.Kind == gvk.Kind
-		matchesKey := bindingKey == ref.Key
+		matchesKey := ref.Resource.Name == "" && bindingKey == ref.Key // implicit bindings ignore composition bindings
 		matchesNSN := ref.Resource.Name == meta.GetName() && ref.Resource.Namespace == meta.GetNamespace()
 		if matchesGVK && (matchesKey || matchesNSN) {
 			return ref.Key

@@ -157,12 +157,25 @@ func (e *Executor) buildPodInput(ctx context.Context, comp *apiv1.Composition, s
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(schema.GroupVersionKind{Group: r.Resource.Group, Version: r.Resource.Version, Kind: r.Resource.Kind})
 		b, ok := bindings[key]
-		if ok {
-			obj.SetName(b.Resource.Name)
-			obj.SetNamespace(b.Resource.Namespace)
-		} else {
+		switch {
+		case r.Resource.Name != "":
+			// Implicit binding: the synthesizer's ref takes precedence over any composition binding.
 			obj.SetName(r.Resource.Name)
 			obj.SetNamespace(r.Resource.Namespace)
+			if ok {
+				logger.Info("ignoring composition binding for ref with implicit binding", "key", key, "bindingName", b.Resource.Name, "bindingNamespace", b.Resource.Namespace)
+			}
+		case ok:
+			obj.SetName(b.Resource.Name)
+			obj.SetNamespace(b.Resource.Namespace)
+		default:
+			// Unbound ref: nothing names a resource. The scheduler only lets optional refs get here unbound.
+			if r.Optional {
+				logger.V(1).Info("skipping optional input with no binding", "key", key)
+				continue
+			}
+			logger.Error(nil, "no binding for required input reference", "key", key)
+			return nil, nil, fmt.Errorf("no binding for required ref %q", key)
 		}
 
 		err := e.Reader.Get(ctx, client.ObjectKeyFromObject(obj), obj)
