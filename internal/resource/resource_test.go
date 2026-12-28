@@ -510,7 +510,73 @@ var newResourceTests = []struct {
 			}, r.Labels)
 		},
 	},
+	{
+		Name:        "composition disable-reconciliation-until pauses until it expires",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo"}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Paused)
+			assert.False(t, r.Disable, "a temporary pause must not change disable-reconciliation semantics")
+			assert.False(t, r.Deleted(), "a paused resource must not be treated as deleted")
+		},
+	},
+	{
+		Name:        "expired composition disable-reconciliation-until does not pause",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo"}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Paused)
+		},
+	},
+	{
+		Name:        "disable-reconciliation still applies while disable-reconciliation-until is expired",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation": "true"}}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Add(-2 * time.Hour).Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Disable)
+			assert.False(t, r.Paused)
+		},
+	},
+	{
+		Name:        "composition disable-reconciliation-until does not apply while the composition is being deleted",
+		Manifest:    `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": "2999-01-01"}}}`,
+		Composition: apiv1.Composition{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{Time: futurePause}, Annotations: map[string]string{apiv1.DisableReconciliationUntilAnnotation: futurePause.Format(time.RFC3339)}}},
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Paused)
+		},
+	},
+	{
+		Name:     "resource disable-reconciliation-until pauses until it expires",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format(time.RFC3339)),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Paused)
+			assert.NotContains(t, r.parsed.GetAnnotations(), "eno.azure.io/disable-reconciliation-until")
+		},
+	},
+	{
+		Name:     "expired resource disable-reconciliation-until does not pause",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Add(-2*time.Hour).Format(time.RFC3339)),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Paused)
+		},
+	},
+	{
+		Name:     "resource disable-reconciliation-until accepts timestamps without a time zone",
+		Manifest: fmt.Sprintf(`{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": %q}}}`, futurePause.Format("2006-01-02 15:04")),
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.True(t, r.Paused)
+		},
+	},
+	{
+		Name:     "invalid resource disable-reconciliation-until is ignored",
+		Manifest: `{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "foo", "annotations": {"eno.azure.io/disable-reconciliation-until": "next tuesday"}}}`,
+		Assert: func(t *testing.T, r *Snapshot) {
+			assert.False(t, r.Paused)
+		},
+	},
 }
+
+var futurePause = time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 
 func TestNewResource(t *testing.T) {
 	ctx := context.Background()

@@ -63,7 +63,8 @@ func TestBulkRollout(t *testing.T) {
 		require.NoError(t, upstream.Create(ctx, comp))
 	}
 
-	testutil.Eventually(t, func() bool {
+	// 25 compositions with a 1s synthesis pod timeout rely on retries, which take longer when kube-apiserver 1.38+ holds writes for ConsistentGetFromCache.
+	testutil.SomewhatEventually(t, time.Minute, func() bool {
 		for i := 0; i < n; i++ {
 			comp := &apiv1.Composition{}
 			comp.Name = fmt.Sprintf("test-comp-%d", i)
@@ -84,7 +85,7 @@ func TestBulkRollout(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	testutil.Eventually(t, func() bool {
+	testutil.SomewhatEventually(t, time.Minute, func() bool {
 		for i := 0; i < n; i++ {
 			comp := &apiv1.Composition{}
 			comp.Name = fmt.Sprintf("test-comp-%d", i)

@@ -814,6 +814,240 @@ func TestDisableReconciliation(t *testing.T) {
 	})
 }
 
+func TestDisableReconciliationUntil(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	until := time.Now().Add(10 * time.Second).UTC().Truncate(time.Second)
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		output := &krmv1.ResourceList{}
+		output.Items = []*unstructured.Unstructured{{
+			Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata": map[string]any{
+					"name":      "test-obj",
+					"namespace": "default",
+					"annotations": map[string]string{
+						"eno.azure.io/disable-reconciliation-until": until.Format(time.RFC3339),
+						"eno.azure.io/reconcile-interval":           "1s",
+					},
+				},
+				"data": map[string]string{"foo": "bar"},
+			},
+		}}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	_, comp := writeGenericComposition(t, upstream)
+	waitForReadiness(t, mgr, comp, nil, nil)
+
+	obj := &corev1.ConfigMap{}
+	obj.SetName("test-obj")
+	obj.SetNamespace("default")
+	require.True(t, time.Now().Before(until), "synthesis finished after the pause expired, so it can't prove the pause held")
+	assert.True(t, errors.IsNotFound(downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj)), "the resource must not be created while paused")
+
+	// The pause is evaluated each time the resource is reconciled, so the next reconcile after the expiry creates it.
+	testutil.SomewhatEventually(t, time.Until(until)+15*time.Second, func() bool {
+		return downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj) == nil
+	})
+	assert.False(t, time.Now().Before(until), "the resource was created before the pause expired")
+	assert.Equal(t, "bar", obj.Data["foo"])
+}
+
+// TestDisableReconciliationUntilDefersDeletion proves that a resource removed during a pause is deleted once the pause expires, even after another synthesis.
+func TestDisableReconciliationUntilDefersDeletion(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		output := &krmv1.ResourceList{}
+		if s.Spec.Image == "include" {
+			output.Items = []*unstructured.Unstructured{{
+				Object: map[string]any{
+					"apiVersion": "v1",
+					"kind":       "ConfigMap",
+					"metadata":   map[string]any{"name": "test-obj", "namespace": "default"},
+					"data":       map[string]string{"foo": "bar"},
+				},
+			}}
+		}
+		return output, nil
+	})
+
+	setupTestSubjectForOptions(t, mgr, Options{
+		Manager:                mgr.Manager,
+		Timeout:                time.Minute,
+		ReadinessPollInterval:  100 * time.Millisecond,
+		DisableServerSideApply: mgr.NoSsaSupport,
+	})
+	mgr.Start(t)
+
+	syn := &apiv1.Synthesizer{}
+	syn.Name = "test-syn"
+	syn.Spec.Image = "include"
+	require.NoError(t, upstream.Create(ctx, syn))
+
+	comp := &apiv1.Composition{}
+	comp.Name = "test-comp"
+	comp.Namespace = "default"
+	comp.Spec.Synthesizer.Name = syn.Name
+	require.NoError(t, upstream.Create(ctx, comp))
+	waitForReadiness(t, mgr, comp, syn, nil)
+
+	obj := &corev1.ConfigMap{}
+	obj.SetName("test-obj")
+	obj.SetNamespace("default")
+	require.NoError(t, downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+
+	until := time.Now().Add(15 * time.Second).UTC().Truncate(time.Second)
+	require.NoError(t, retry.RetryOnConflict(testutil.Backoff, func() error {
+		if err := upstream.Get(ctx, client.ObjectKeyFromObject(comp), comp); err != nil {
+			return err
+		}
+		comp.Annotations = map[string]string{apiv1.DisableReconciliationUntilAnnotation: until.Format(time.RFC3339)}
+		return upstream.Update(ctx, comp)
+	}))
+
+	// Remove the resource in one synthesis, then synthesize again: the pending deletion must survive both.
+	for _, image := range []string{"exclude", "exclude-again"} {
+		require.NoError(t, retry.RetryOnConflict(testutil.Backoff, func() error {
+			if err := upstream.Get(ctx, client.ObjectKeyFromObject(syn), syn); err != nil {
+				return err
+			}
+			syn.Spec.Image = image
+			return upstream.Update(ctx, syn)
+		}))
+		testutil.Eventually(t, func() bool {
+			err := upstream.Get(ctx, client.ObjectKeyFromObject(comp), comp)
+			return err == nil && comp.Status.CurrentSynthesis != nil && comp.Status.CurrentSynthesis.ObservedSynthesizerGeneration == syn.Generation
+		})
+		time.Sleep(time.Second) // give the reconciler time to (incorrectly) process the tombstone
+		require.True(t, time.Now().Before(until), "the syntheses finished after the pause expired, so they can't prove the deletion was deferred")
+		require.NoError(t, downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj), "the resource must not be deleted while paused")
+	}
+
+	testutil.SomewhatEventually(t, time.Until(until)+15*time.Second, func() bool {
+		return errors.IsNotFound(downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+	})
+	assert.False(t, time.Now().Before(until), "the resource was deleted before the pause expired")
+}
+
+// TestDisableReconciliationUntilCompositionDeletion proves that deleting a paused Composition still deletes its resources.
+func TestDisableReconciliationUntilCompositionDeletion(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		output := &krmv1.ResourceList{}
+		output.Items = []*unstructured.Unstructured{{
+			Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "test-obj", "namespace": "default"},
+				"data":       map[string]string{"foo": "bar"},
+			},
+		}}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	syn, comp := writeGenericComposition(t, upstream)
+	waitForReadiness(t, mgr, comp, syn, nil)
+
+	obj := &corev1.ConfigMap{}
+	obj.SetName("test-obj")
+	obj.SetNamespace("default")
+	require.NoError(t, downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+
+	require.NoError(t, retry.RetryOnConflict(testutil.Backoff, func() error {
+		if err := upstream.Get(ctx, client.ObjectKeyFromObject(comp), comp); err != nil {
+			return err
+		}
+		comp.Annotations = map[string]string{apiv1.DisableReconciliationUntilAnnotation: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		return upstream.Update(ctx, comp)
+	}))
+	require.NoError(t, upstream.Delete(ctx, comp))
+
+	testutil.Eventually(t, func() bool {
+		return errors.IsNotFound(downstream.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+	})
+	testutil.Eventually(t, func() bool {
+		return errors.IsNotFound(upstream.Get(ctx, client.ObjectKeyFromObject(comp), comp))
+	})
+}
+
+// TestDisableReconciliationUntilWithPermanentDisable proves that adding eno.azure.io/disable-reconciliation-until to a permanently disabled resource doesn't block later readiness groups.
+func TestDisableReconciliationUntilWithPermanentDisable(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		first := map[string]string{"eno.azure.io/readiness-group": "1"}
+		version := "initial"
+		if s.Spec.Image == "paused" {
+			first["eno.azure.io/disable-reconciliation"] = "true"
+			first["eno.azure.io/disable-reconciliation-until"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			version = "updated"
+		}
+		output := &krmv1.ResourceList{}
+		output.Items = []*unstructured.Unstructured{
+			{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "first", "namespace": "default", "annotations": first},
+			}},
+			{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "second", "namespace": "default", "annotations": map[string]string{"eno.azure.io/readiness-group": "2"}},
+				"data":       map[string]string{"version": version},
+			}},
+		}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	syn, comp := writeGenericComposition(t, upstream)
+	waitForReadiness(t, mgr, comp, syn, nil)
+
+	second := &corev1.ConfigMap{}
+	second.SetName("second")
+	second.SetNamespace("default")
+	require.NoError(t, downstream.Get(ctx, client.ObjectKeyFromObject(second), second))
+	require.Equal(t, "initial", second.Data["version"])
+
+	// Permanently disable and temporarily pause the first resource in a new synthesis: the second resource must still be updated.
+	require.NoError(t, retry.RetryOnConflict(testutil.Backoff, func() error {
+		if err := upstream.Get(ctx, client.ObjectKeyFromObject(syn), syn); err != nil {
+			return err
+		}
+		syn.Spec.Image = "paused"
+		return upstream.Update(ctx, syn)
+	}))
+	testutil.Eventually(t, func() bool {
+		return downstream.Get(ctx, client.ObjectKeyFromObject(second), second) == nil && second.Data["version"] == "updated"
+	})
+	waitForReadiness(t, mgr, comp, syn, nil)
+}
+
 func TestUpdateReplace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	corev1.SchemeBuilder.AddToScheme(scheme)

@@ -162,6 +162,15 @@ func (c *compositionController) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
+	pauseRemoved, err := c.removeExpiredDisableReconciliation(logr.NewContext(ctx, logger), comp, time.Now())
+	if err != nil {
+		logger.Error(err, "failed to remove expired eno.azure.io/disable-reconciliation-until")
+		return ctrl.Result{}, err
+	}
+	if pauseRemoved {
+		return ctrl.Result{}, nil
+	}
+
 	synth := &apiv1.Synthesizer{}
 	synth.Name = comp.Spec.Synthesizer.Name
 	err = c.client.Get(ctx, client.ObjectKeyFromObject(synth), synth)

@@ -193,6 +193,11 @@ func (c *Controller) Reconcile(ctx context.Context, req resource.Request) (ctrl.
 		return ctrl.Result{Requeue: true}, nil
 	}
 
+	if shouldDeferDeletion(snap, current) {
+		logger.Info("deferring deletion while eno.azure.io/disable-reconciliation-until is in effect")
+		return ctrl.Result{RequeueAfter: wait.Jitter(c.readinessPollInterval, 0.1)}, nil
+	}
+
 	deleted := markResourceAsDeleted(current, snap, failingOpen)
 
 	// For tombstones, confirmed deletion is the terminal readiness state. Explicit readiness checks cannot be evaluated after the target object has disappeared
@@ -320,7 +325,7 @@ func summarizeConditions(current *unstructured.Unstructured) []map[string]string
 }
 
 func (c *Controller) reconcileSnapshot(ctx context.Context, comp *apiv1.Composition, prev *resource.Resource, res *resource.Snapshot, current *unstructured.Unstructured) (bool, error) {
-	if res.Disable {
+	if res.Disable || res.Paused {
 		return false, nil
 	}
 
@@ -651,6 +656,26 @@ func isErrNoKindMatch(err error) bool {
 		return false
 	}
 	return strings.Contains(err.Error(), "no matches for kind")
+}
+
+// shouldDeferDeletion reports whether deleting the resource should wait until its eno.azure.io/disable-reconciliation-until pause expires.
+// Marking a paused deletion as complete would let the next synthesis drop its tombstone and orphan the resource, so it's left pending instead.
+func shouldDeferDeletion(snap *resource.Snapshot, current *unstructured.Unstructured) bool {
+	if snap == nil || !snap.Paused {
+		return false
+	}
+
+	// Deleted() is also true for permanently disabled resources. They keep being reported as done so later readiness groups aren't blocked.
+	if snap.Disable {
+		return false
+	}
+
+	// Nothing to defer once the object is already gone.
+	if current == nil {
+		return false
+	}
+
+	return snap.Deleted()
 }
 
 func markResourceAsDeleted(current *unstructured.Unstructured, snap *resource.Snapshot, failingOpen bool) bool {
