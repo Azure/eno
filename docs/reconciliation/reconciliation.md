@@ -31,6 +31,10 @@ metadata:
     # Prevent all updates to this resource
     eno.azure.io/disable-updates: "true"
 
+    # Update only on a new synthesis, then keep live changes until the next synthesis.
+    # Missing resources are still created. Can also be set on the Composition.
+    eno.azure.io/update-only-on-synthesis: "true"
+
     # Prevent any mutation of this resource
     eno.azure.io/disable-reconciliation: "true"
 ```

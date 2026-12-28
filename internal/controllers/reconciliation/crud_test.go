@@ -766,6 +766,83 @@ func TestDisableUpdates(t *testing.T) {
 	assert.Equal(t, "baz", obj.Data["foo"])
 }
 
+// TestUpdateOnlyOnSynthesis proves that an opted-in resource is updated only on a new synthesis: drift made after the
+// resource is reconciled survives later reconciles, a new synthesis still applies, and a deleted object is still
+// recreated. The 10ms reconcile interval re-runs the decision a reconciler restart makes once the stored status is loaded.
+// shortcut: the nil-status wait during a cache fill is not covered here; add a test once Fill and Visit can be paused.
+func TestUpdateOnlyOnSynthesis(t *testing.T) {
+	ctx := testutil.NewContext(t)
+	mgr := testutil.NewManager(t)
+	upstream := mgr.GetClient()
+	downstream := mgr.DownstreamClient
+
+	registerControllers(t, mgr)
+	testutil.WithFakeExecutor(t, mgr, func(ctx context.Context, s *apiv1.Synthesizer, input *krmv1.ResourceList) (*krmv1.ResourceList, error) {
+		output := &krmv1.ResourceList{}
+		for _, name := range []string{"once", "always"} {
+			annotations := map[string]string{"eno.azure.io/reconcile-interval": "10ms"}
+			if name == "once" {
+				annotations["eno.azure.io/update-only-on-synthesis"] = "true"
+			}
+			output.Items = append(output.Items, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": name, "namespace": "default", "annotations": annotations},
+				"data":       map[string]string{"foo": s.Spec.Image},
+			}})
+		}
+		return output, nil
+	})
+
+	setupTestSubject(t, mgr)
+	mgr.Start(t)
+	syn, comp := writeGenericComposition(t, upstream)
+
+	waitForReconciled := func() {
+		testutil.Eventually(t, func() bool {
+			err := upstream.Get(ctx, client.ObjectKeyFromObject(comp), comp)
+			return err == nil && comp.Status.CurrentSynthesis != nil && comp.Status.CurrentSynthesis.Reconciled != nil && comp.Status.CurrentSynthesis.ObservedSynthesizerGeneration == syn.Generation
+		})
+	}
+	foo := func(name string) string {
+		cm := &corev1.ConfigMap{}
+		if err := downstream.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, cm); err != nil {
+			return ""
+		}
+		return cm.Data["foo"]
+	}
+	setFoo := func(name, value string) {
+		err := retry.RetryOnConflict(testutil.Backoff, func() error {
+			cm := &corev1.ConfigMap{}
+			if err := downstream.Get(ctx, types.NamespacedName{Name: name, Namespace: "default"}, cm); err != nil {
+				return err
+			}
+			cm.Data["foo"] = value
+			return downstream.Update(ctx, cm)
+		})
+		require.NoError(t, err)
+	}
+
+	waitForReconciled()
+	time.Sleep(time.Millisecond * 100) // let the reconciler observe the Reconciled status
+	setFoo("once", "external")
+	setFoo("always", "external")
+
+	// Later reconciles within the same synthesis keep the drift on the opted-in resource only
+	testutil.Eventually(t, func() bool { return foo("always") == "create" })
+	time.Sleep(time.Millisecond * 100)
+	assert.Equal(t, "external", foo("once"))
+
+	// A new synthesis still applies
+	setImage(t, upstream, syn, "second")
+	waitForReconciled()
+	testutil.Eventually(t, func() bool { return foo("once") == "second" })
+
+	// A deleted object is still recreated
+	require.NoError(t, downstream.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "once", Namespace: "default"}}))
+	testutil.Eventually(t, func() bool { return foo("once") == "second" })
+}
+
 func TestDisableReconciliation(t *testing.T) {
 	ctx := testutil.NewContext(t)
 	mgr := testutil.NewManager(t)
