@@ -335,6 +335,102 @@ func TestWithImplicitBindingInputs(t *testing.T) {
 	assert.NotNil(t, comp.Status.CurrentSynthesis.Synthesized)
 }
 
+// TestImplicitBindingTakesPrecedence proves that a composition binding can't redirect a ref the synthesizer pinned to a specific resource.
+func TestImplicitBindingTakesPrecedence(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, apiv1.SchemeBuilder.AddToScheme(scheme))
+	require.NoError(t, corev1.SchemeBuilder.AddToScheme(scheme))
+
+	configMapRef := func(name, ns string) apiv1.ResourceRef {
+		return apiv1.ResourceRef{Version: "v1", Kind: "ConfigMap", Name: name, Namespace: ns}
+	}
+
+	tests := []struct {
+		name          string
+		ref           apiv1.Ref
+		binding       apiv1.ResourceBinding
+		expectedName  string
+		expectedNs    string
+		expectSkipped bool
+	}{
+		{
+			name:         "same namespace binding is ignored",
+			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("pinned", "default")},
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
+			expectedName: "pinned",
+			expectedNs:   "default",
+		},
+		{
+			name:         "cross namespace binding is ignored",
+			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("pinned", "default")},
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "other-ns"},
+			expectedName: "pinned",
+			expectedNs:   "default",
+		},
+		{
+			name:         "implicit binding without namespace is not redirected into the binding namespace",
+			ref:          apiv1.Ref{Key: "foo", Resource: apiv1.ResourceRef{Version: "v1", Kind: "Namespace", Name: "pinned-ns"}},
+			binding:      apiv1.ResourceBinding{Name: "other-ns", Namespace: "other-ns"},
+			expectedName: "pinned-ns",
+			expectedNs:   "",
+		},
+		{
+			name:          "missing optional implicit input does not fall back to the binding",
+			ref:           apiv1.Ref{Key: "foo", Optional: true, Resource: configMapRef("missing", "default")},
+			binding:       apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
+			expectSkipped: true,
+		},
+		{
+			name:         "binding is used when the ref has no implicit binding",
+			ref:          apiv1.Ref{Key: "foo", Resource: configMapRef("", "")},
+			binding:      apiv1.ResourceBinding{Name: "bound", Namespace: "default"},
+			expectedName: "bound",
+			expectedNs:   "default",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			cli := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			for _, ns := range []string{"default", "other-ns", "pinned-ns"} {
+				obj := &corev1.Namespace{}
+				obj.Name = ns
+				require.NoError(t, cli.Create(ctx, obj))
+			}
+			for _, key := range []client.ObjectKey{{Namespace: "default", Name: "pinned"}, {Namespace: "default", Name: "bound"}, {Namespace: "other-ns", Name: "bound"}} {
+				obj := &corev1.ConfigMap{}
+				obj.Name = key.Name
+				obj.Namespace = key.Namespace
+				require.NoError(t, cli.Create(ctx, obj))
+			}
+
+			syn := &apiv1.Synthesizer{}
+			syn.Spec.Refs = []apiv1.Ref{tt.ref}
+
+			comp := &apiv1.Composition{}
+			comp.Spec.Bindings = []apiv1.Binding{{Key: tt.ref.Key, Resource: tt.binding}}
+
+			e := &Executor{Reader: cli}
+			rl, revs, err := e.buildPodInput(ctx, comp, syn)
+			require.NoError(t, err)
+
+			if tt.expectSkipped {
+				assert.Empty(t, rl.Items)
+				assert.Empty(t, revs)
+				return
+			}
+			require.Len(t, rl.Items, 1)
+			assert.Equal(t, tt.ref.Resource.Kind, rl.Items[0].GetKind())
+			assert.Equal(t, tt.expectedName, rl.Items[0].GetName())
+			assert.Equal(t, tt.expectedNs, rl.Items[0].GetNamespace())
+			require.Len(t, revs, 1)
+			assert.Equal(t, tt.ref.Key, revs[0].Key)
+		})
+	}
+}
+
 func TestWithVersionedInput(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()

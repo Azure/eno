@@ -5,6 +5,8 @@ import (
 
 	apiv1 "github.com/Azure/eno/api/v1"
 	"github.com/stretchr/testify/assert"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -149,6 +151,60 @@ func TestBuildRequests(t *testing.T) {
 			k := &KindWatchController{}
 			result := k.buildRequests(tt.synth, tt.comps...)
 			assert.ElementsMatch(t, tt.expected, result)
+		})
+	}
+}
+
+func TestFindRefKey(t *testing.T) {
+	configMapMeta := func(name, ns string) *metav1.PartialObjectMetadata {
+		meta := &metav1.PartialObjectMetadata{}
+		meta.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
+		meta.Name = name
+		meta.Namespace = ns
+		return meta
+	}
+	implicitSynth := &apiv1.Synthesizer{Spec: apiv1.SynthesizerSpec{Refs: []apiv1.Ref{{
+		Key:      "foo",
+		Resource: apiv1.ResourceRef{Version: "v1", Kind: "ConfigMap", Name: "pinned", Namespace: "default"},
+	}}}}
+	bindingSynth := &apiv1.Synthesizer{Spec: apiv1.SynthesizerSpec{Refs: []apiv1.Ref{{
+		Key:      "foo",
+		Resource: apiv1.ResourceRef{Version: "v1", Kind: "ConfigMap"},
+	}}}}
+	comp := &apiv1.Composition{Spec: apiv1.CompositionSpec{Bindings: []apiv1.Binding{{
+		Key:      "foo",
+		Resource: apiv1.ResourceBinding{Name: "bound", Namespace: "other-ns"},
+	}}}}
+
+	tests := []struct {
+		name     string
+		synth    *apiv1.Synthesizer
+		meta     *metav1.PartialObjectMetadata
+		expected string
+	}{
+		{
+			name:     "implicit binding ignores the conflicting binding's resource",
+			synth:    implicitSynth,
+			meta:     configMapMeta("bound", "other-ns"),
+			expected: "",
+		},
+		{
+			name:     "implicit binding matches its own resource",
+			synth:    implicitSynth,
+			meta:     configMapMeta("pinned", "default"),
+			expected: "foo",
+		},
+		{
+			name:     "binding matches when the ref has no implicit binding",
+			synth:    bindingSynth,
+			meta:     configMapMeta("bound", "other-ns"),
+			expected: "foo",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, findRefKey(comp, tt.synth, tt.meta))
 		})
 	}
 }
